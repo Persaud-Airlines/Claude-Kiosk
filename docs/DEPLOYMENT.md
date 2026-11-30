@@ -117,3 +117,33 @@ cd C:\DeTechtive\backend
 ## Scaling
 * The realtime feed and rate limiter run inside one server process, so keep **one** worker (the scheduled task does this).
 * A single PC handles many schools. OCR runs two scans at a time by default. For a whole board, use a separate PC for the server and the database, and see `docs/SECURITY.md` ("Scaling out").
+
+## 13. Google sign-in (staff)
+Schools can sign staff in with Google. Only accounts that a principal has already added are accepted, and only from the school's allowed email domains.
+
+1. In Google Cloud Console, create a project and an **OAuth client ID** of type **Web application**.
+2. Add this authorized redirect URI: `https://edu.detechtive.ca/api/v1/auth/google/callback`
+3. Put the client ID and secret in `backend\.env`:
+   ```
+   GOOGLE_CLIENT_ID=...apps.googleusercontent.com
+   GOOGLE_CLIENT_SECRET=...
+   ```
+4. Restart the server task.
+5. For each school, set **School Settings → Google sign-in email domains** (for example `lakeview.edu.ca`).
+
+The platform operator (you) always signs in with a password and an authenticator app. Google sign-in is not offered for that account.
+
+## 14. One domain
+Everything is served from `https://edu.detechtive.ca`:
+
+| Path | What |
+|---|---|
+| `/` | Public marketing site (`site\`) |
+| `/app` | Staff portal |
+| `/api` | API used by the portal and the kiosks |
+
+## 15. Records, grace period and emergencies
+* **Records** (sign-ins, flags, audit entries) are erased after 90 days, or 180 days if the school chooses. Set this in School Settings.
+* **Unpaid schools:** kiosks become unavailable 7 days after a subscription lapses. Lockdown and fire emergencies keep working in every state, so a school never loses its emergency sign-in because of billing. A new school also gets 7 days to subscribe.
+* **Emergencies:** lockdown and fire put every kiosk in the school into sign-in-only mode. Start and end them on the Emergency Locator page.
+* **Deleting** a classroom or a school is permanent. You must type the name exactly and re-enter your password. The deletion is recorded in the audit log.

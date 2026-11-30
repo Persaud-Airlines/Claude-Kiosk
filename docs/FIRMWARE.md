@@ -12,6 +12,17 @@ Pin assignments live in `firmware/main/config.h`.
 
 **USB_SEL caveat:** the board multiplexes USB and CAN on GPIO19/20 through **CH422G EXIO5**. If the webcam never enumerates (`uvc: webcam opened` never appears on the console), flip `DT_USB_SEL_LEVEL` in `menuconfig` (**DE-TECH-TIVE Kiosk** menu).
 
+## Camera (Walfront OV3660 USB module, 110°)
+The camera is a standard USB video (UVC) module. It is **not** a UART camera, so it must be on the board's USB port:
+
+1. Plug the camera's USB-A plug into a **USB-A female to USB-C male OTG adapter**.
+2. Plug the adapter into the board's **second USB-C port (USB-OTG)**, not the port used for power and programming.
+3. Use a powered USB hub if the camera resets or the preview freezes (the module draws about 200–300 mA).
+
+Do not wire the camera's 4-pin white connector to the UART pins. That connector carries USB data (D+/D-) and 5 V, and UART pins cannot carry USB. If you need the bare-wire connection, it belongs on the USB data pins, which the firmware already uses for USB host mode.
+
+The firmware streams MJPEG at 640×480 and 15 fps (`CONFIG_DT_UVC_WIDTH/HEIGHT/FPS` in menuconfig). The module also supports 2048×1536, but a frame that large does not fit in the firmware's frame buffer.
+
 ## Software stack
 * ESP-IDF **5.3** (PlatformIO `espressif32@6.9.0`), C/C++17.
 * **LVGL 8.3.11**, `espressif/usb_host_uvc` 2.x and `espressif/esp_jpeg`, all fetched automatically from the ESP Component Registry (`main/idf_component.yml`).
