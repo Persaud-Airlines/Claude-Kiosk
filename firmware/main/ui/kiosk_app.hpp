@@ -19,6 +19,7 @@ enum class KioskState {
     CONFIRM_IDENTITY,
     SUCCESS_FEEDBACK,
     MANUAL_ENTRY,  // fallback when the card reader / host is unreachable
+    UNAVAILABLE,   // subscription lapsed beyond the grace period: "This kiosk is unavailable..."
 };
 
 enum class WizardStep { WELCOME, LANGUAGE, WIFI, WIFI_PASSWORD, WIFI_HIDDEN, WIFI_ADVANCED, PAIRING };
@@ -54,6 +55,12 @@ private:
     void buildConfirm();
     void buildSuccess();
     void buildManualEntry();
+    void buildUnavailable();
+    void addDiagnosticsHotspot(lv_obj_t *parent, lv_coord_t w, lv_coord_t h);
+    /** True when normal use is disabled (subscription lapsed) and no emergency is active. */
+    bool restrictedNow() const { return cfg_.restricted && cfg_.emergency == "NONE"; }
+    /** True during a lockdown or fire: kiosks take sign-ins only. */
+    bool emergencyNow() const { return cfg_.emergency != "NONE"; }
     void buildTopBar();
     void refreshTopBar();
     void showDiagnostics();

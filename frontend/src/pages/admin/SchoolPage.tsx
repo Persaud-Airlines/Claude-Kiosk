@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
-import { Link, useParams } from "react-router-dom";
-import { ArrowLeft, CreditCard, Tablet, Wifi, WifiOff } from "lucide-react";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { ArrowLeft, CreditCard, Tablet, Trash2, Wifi, WifiOff } from "lucide-react";
 import { ErrorNote, PageHeader, Spinner } from "../../components/ui";
 import { api, ApiError, type School } from "../../lib/api";
 import { formatDateTime } from "../../lib/live";
+import { TypedDeleteModal } from "../../components/TypedDeleteModal";
 
 // Platform-operator view of one school: subscription status and kiosk health only.
 // Students, sign-in/out records, staff and audit logs are not available to the platform operator.
@@ -13,6 +14,8 @@ interface BillingStatus {
   current_period_end: string | null;
   price_cents: number;
   banner: boolean;
+  kiosks_restricted: boolean;
+  days_until_restricted: number;
 }
 
 interface KioskHealth {
@@ -30,6 +33,8 @@ interface KioskHealth {
 
 export default function SchoolPage() {
   const { id } = useParams();
+  const nav = useNavigate();
+  const [deleting, setDeleting] = useState(false);
   const [school, setSchool] = useState<School | null>(null);
   const [billing, setBilling] = useState<BillingStatus | null>(null);
   const [kiosks, setKiosks] = useState<KioskHealth[] | null>(null);
@@ -71,6 +76,13 @@ export default function SchoolPage() {
           <p className="mt-3 text-sm text-slate-600">
             ${(billing.price_cents / 100).toFixed(2)} / month
             {billing.current_period_end && <> · current period ends {formatDateTime(billing.current_period_end)}</>}
+          </p>
+        )}
+        {billing && !paid && (
+          <p className="mt-2 text-sm font-semibold text-amber-700">
+            {billing.kiosks_restricted
+              ? "Kiosks are unavailable (only lockdown and fire emergencies work)."
+              : `Kiosks become unavailable in ${billing.days_until_restricted} day${billing.days_until_restricted === 1 ? "" : "s"}.`}
           </p>
         )}
       </section>
@@ -116,6 +128,29 @@ export default function SchoolPage() {
           </div>
         )}
       </section>
+      <section className="card mt-6 border-red-200 p-5">
+        <h2 className="flex items-center gap-2 font-bold text-red-700"><Trash2 className="h-4 w-4" /> Delete this school</h2>
+        <p className="mt-2 text-sm text-slate-600">Erases the school's rooms, students, sign-in history, staff, and kiosks. Its subscription is cancelled first.</p>
+        <button className="btn-danger mt-3" onClick={() => setDeleting(true)} disabled={!school}>Delete school</button>
+      </section>
+      {school && (
+        <TypedDeleteModal
+          open={deleting}
+          title={`Delete ${school.name}`}
+          warning="This permanently deletes the school and everything in it, and cancels its subscription. This cannot be undone."
+          expected={school.name}
+          onClose={() => setDeleting(false)}
+          onConfirm={async (password) => {
+            try {
+              await api(`/api/v1/admin/schools/${school.id}`, { method: "DELETE", json: { confirm_school_name: school.name, password } });
+              nav("/admin");
+              return null;
+            } catch (err) {
+              return err instanceof ApiError ? err.message : "Failed";
+            }
+          }}
+        />
+      )}
     </>
   );
 }

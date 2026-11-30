@@ -5,6 +5,18 @@ import { ErrorNote, Logo } from "../components/ui";
 import { ApiError } from "../lib/api";
 import { useAuth } from "../lib/auth";
 
+const GOOGLE_ERRORS: Record<string, string> = {
+  google_cancelled: "Google sign-in was cancelled.",
+  google_account_not_registered: "This Google account is not set up for a school yet. Ask your principal to add you.",
+  google_domain_not_allowed: "Google sign-in is not enabled for this email address. Ask your administrator.",
+  google_email_not_verified: "Your Google email address is not verified.",
+  google_session_expired: "The sign-in took too long. Please try again.",
+  google_state_mismatch: "The sign-in could not be verified. Please try again.",
+  google_account_mismatch: "This account is linked to a different Google account.",
+  use_password_login: "Platform administrators sign in with a password.",
+  account_disabled: "This account is disabled.",
+};
+
 export default function LoginPage() {
   const { user, login, verifyMfa } = useAuth();
   const [params] = useSearchParams();
@@ -16,6 +28,9 @@ export default function LoginPage() {
   const [busy, setBusy] = useState(false);
 
   const next = params.get("next");
+  const googleMfa = params.get("mfa") === "1";
+  const inMfa = !!mfaToken || googleMfa;
+  const urlError = params.get("error");
   const safeNext = next && next.startsWith("/") && !next.startsWith("//") ? next : "/";
   if (user) return <Navigate to={user.role === "SUPERSUDO" && safeNext === "/" ? "/admin" : safeNext} replace />;
 
@@ -24,7 +39,7 @@ export default function LoginPage() {
     setError(null);
     setBusy(true);
     try {
-      if (mfaToken) await verifyMfa(mfaToken, code);
+      if (inMfa) await verifyMfa(mfaToken, code);
       else {
         const r = await login(email, password);
         if (r.mfa_required && r.mfa_token) setMfaToken(r.mfa_token);
@@ -46,7 +61,7 @@ export default function LoginPage() {
           <p className="text-sm text-slate-300">Classroom Safety &amp; Accountability Systems</p>
         </div>
         <form onSubmit={submit} className="card space-y-4 p-6">
-          {!mfaToken ? (
+          {!inMfa ? (
             <>
               <div>
                 <label className="label" htmlFor="email">Email</label>
@@ -65,11 +80,17 @@ export default function LoginPage() {
               <input className="input text-center text-2xl tracking-[0.5em]" inputMode="numeric" autoComplete="one-time-code" maxLength={6} autoFocus value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))} />
             </div>
           )}
-          <ErrorNote error={error} />
+          <ErrorNote error={error ?? (urlError ? GOOGLE_ERRORS[urlError] ?? "Sign-in failed. Please try again." : null)} />
           <button className="btn-primary w-full py-2.5" disabled={busy}>
-            {busy && <Loader2 className="h-4 w-4 animate-spin" />} {mfaToken ? "Verify" : "Sign in"}
+            {busy && <Loader2 className="h-4 w-4 animate-spin" />} {inMfa ? "Verify" : "Sign in"}
           </button>
         </form>
+        <div className="mt-4 text-center">
+          <div className="mb-3 text-xs text-slate-400">or</div>
+          <a href="/api/v1/auth/google/start?next=/app/" className="btn-secondary w-full py-2.5">
+            Sign in with Google
+          </a>
+        </div>
         <p className="mt-4 text-center text-xs text-slate-400">Authorized school staff only. All access is logged.</p>
       </div>
     </div>

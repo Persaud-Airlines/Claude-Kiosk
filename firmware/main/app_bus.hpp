@@ -16,6 +16,7 @@ enum class Msg {
     ScanDetected, ScanMiss,
     EventDone, EventQueued, EventRejected,
     PinOk, PinBad, PinOffline,
+    Unavailable,  // subscription lapsed beyond grace: normal use is disabled
 };
 
 struct UiMsg {

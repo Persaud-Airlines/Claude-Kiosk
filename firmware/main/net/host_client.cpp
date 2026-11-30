@@ -45,6 +45,11 @@ bool parseConfig(const char *json, KioskConfig &out, std::string *token)
     out.posixTz = str(root, "posix_tz");
     cJSON *ld = cJSON_GetObjectItem(root, "lockdown_active");
     out.lockdown = cJSON_IsTrue(ld);
+    std::string em = str(root, "emergency");
+    out.emergency = em.empty() ? (out.lockdown ? "LOCKDOWN" : "NONE") : em;
+    out.lockdown = out.emergency == "LOCKDOWN";
+    cJSON *rs = cJSON_GetObjectItem(root, "restricted");
+    out.restricted = cJSON_IsTrue(rs);
     cJSON *dest = cJSON_GetObjectItem(root, "destinations");
     if (cJSON_IsArray(dest)) {
         out.destinations.clear();

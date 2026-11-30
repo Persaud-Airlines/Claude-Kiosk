@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { Ban, Plus, Wifi, WifiOff } from "lucide-react";
+import { Ban, Plus, Trash2, Wifi, WifiOff } from "lucide-react";
 import { Empty, Modal, PageHeader, Spinner } from "../components/ui";
 import { api, type Classroom, type KioskDevice } from "../lib/api";
 import { useAuth } from "../lib/auth";
@@ -30,6 +30,11 @@ export default function KiosksPage() {
 
   const reassign = async (d: KioskDevice, classroom_id: string) => {
     await api(`/api/v1/kiosks/${d.id}`, { method: "PATCH", json: { classroom_id } });
+    load();
+  };
+  const removeKiosk = async (d: KioskDevice) => {
+    if (!confirm(`Delete kiosk ${d.device_uid}? It disappears from the school and factory-resets when it next connects.`)) return;
+    await api(`/api/v1/kiosks/${d.id}`, { method: "DELETE" });
     load();
   };
   const revoke = async (d: KioskDevice) => {
@@ -62,7 +67,10 @@ export default function KiosksPage() {
                   <td className="td text-xs">{formatDateTime(d.last_seen_at, school?.timezone)}</td>
                   <td className="td text-xs">{d.wifi_rssi != null ? `${d.wifi_rssi} dBm` : "—"}</td>
                   <td className="td">{d.offline_queue_depth > 0 ? <span className="badge bg-amber-100 text-amber-800">{d.offline_queue_depth} pending</span> : "0"}</td>
-                  <td className="td text-right">{d.pairing_status === "paired" && <button className="btn-ghost text-red-600" onClick={() => revoke(d)}><Ban className="h-4 w-4" /> Revoke</button>}</td>
+                  <td className="td text-right">
+                    {d.pairing_status === "paired" && <button className="btn-ghost text-red-600" onClick={() => revoke(d)}><Ban className="h-4 w-4" /> Revoke</button>}
+                    <button className="btn-ghost text-red-600" onClick={() => removeKiosk(d)}><Trash2 className="h-4 w-4" /> Delete</button>
+                  </td>
                 </tr>
               ))}
             </tbody>

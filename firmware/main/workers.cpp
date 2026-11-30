@@ -128,6 +128,10 @@ void submit_event(HostClient &host, const JobMsg &j)
         handle_revoked();
         return;
     }
+    if (r.status == 423) {  // school's kiosks are unavailable: show it, do not record a fake sign-in
+        post_ui(msg(Msg::Unavailable));
+        return;
+    }
     if (r.status >= 400 && r.status < 500) {
         auto *m = msg(Msg::EventRejected);
         m->i = r.status;
@@ -174,10 +178,14 @@ bool flush_queue(HostClient &host)
     {
         if (idx >= (int)items.size()) break;
         bool accepted = cJSON_IsTrue(cJSON_GetObjectItem(it, "accepted"));
-        if (!accepted) {
-            cJSON *err = cJSON_GetObjectItem(it, "error");
-            ESP_LOGW(TAG, "queued event rejected by server (%s); dropping", cJSON_IsString(err) ? err->valuestring : "?");
+        cJSON *err = cJSON_GetObjectItem(it, "error");
+        const char *reason = cJSON_IsString(err) ? err->valuestring : "";
+        // Temporarily refused (subscription lapsed, or an emergency is on): keep the event for a later flush.
+        if (!accepted && (strcmp(reason, "kiosk_unavailable") == 0 || strcmp(reason, "emergency_sign_in_only") == 0)) {
+            ++idx;
+            continue;
         }
+        if (!accepted) ESP_LOGW(TAG, "queued event rejected by server (%s); dropping", reason);
         OfflineQueue::get().remove(items[idx].first);  // accepted, duplicate or permanently rejected
         ++idx;
     }
@@ -381,6 +389,11 @@ void scan_task(void *)
         }
         ScanResult r = host.scanCard(jpeg, n);
         if (!s_scan_active) continue;  // user left the screen while the request was in flight
+        if (r.status == 423) {
+            s_scan_active = false;
+            post_ui(msg(Msg::Unavailable));
+            continue;
+        }
         if (r.status == 401) {
             s_scan_active = false;
             handle_revoked();

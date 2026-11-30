@@ -9,7 +9,7 @@ interface AuthState {
   setSchoolId: (id: string | null) => void;
   reloadSchool: () => Promise<void>;
   login: (email: string, password: string) => Promise<TokenResponse>;
-  verifyMfa: (mfaToken: string, code: string) => Promise<void>;
+  verifyMfa: (mfaToken: string | null, code: string) => Promise<void>;
   logout: () => Promise<void>;
 }
 
@@ -81,8 +81,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return r;
   }, []);
 
-  const verifyMfa = useCallback(async (mfaToken: string, code: string) => {
-    const r = await api<TokenResponse>("/api/v1/auth/mfa/verify", { method: "POST", json: { mfa_token: mfaToken, code } });
+  const verifyMfa = useCallback(async (mfaToken: string | null, code: string) => {
+    // With Google sign-in the pending second factor is held in a secure cookie, so no token is sent.
+    const json = mfaToken ? { mfa_token: mfaToken, code } : { code };
+    const r = await api<TokenResponse>("/api/v1/auth/mfa/verify", { method: "POST", json });
     setAccessToken(r.access_token);
     setUser(r.user);
   }, []);

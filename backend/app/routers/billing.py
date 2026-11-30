@@ -21,6 +21,7 @@ from ..core.database import get_db
 from ..core.deps import get_school_or_404, require_roles, resolve_billing_school_id
 from ..models import Role, School, StripeWebhookEvent, SubscriptionStatus, User
 from ..schemas import CheckoutRequest, UrlResponse
+from ..services.billing_policy import days_until_restricted, kiosks_restricted, set_subscription_status
 
 log = logging.getLogger("detechtive.billing")
 router = APIRouter(prefix="/api/v1/billing", tags=["billing"])
@@ -119,6 +120,8 @@ async def billing_status(
         "has_customer": bool(school.stripe_customer_id),
         "price_cents": s.school_monthly_price_cents,
         "stripe_configured": bool(s.stripe_secret_key),
+        "kiosks_restricted": kiosks_restricted(school),
+        "days_until_restricted": days_until_restricted(school),
         "banner": school.subscription_status in (SubscriptionStatus.past_due, SubscriptionStatus.unpaid,
                                                  SubscriptionStatus.canceled, SubscriptionStatus.none,
                                                  SubscriptionStatus.incomplete),
@@ -161,7 +164,7 @@ def _apply_subscription(school: School, sub: dict) -> None:
     school.stripe_subscription_id = sub.get("id") or school.stripe_subscription_id
     if sub.get("customer"):
         school.stripe_customer_id = sub["customer"]
-    school.subscription_status = STATUS_MAP.get(sub.get("status", ""), school.subscription_status)
+    set_subscription_status(school, STATUS_MAP.get(sub.get("status", ""), school.subscription_status))
     school.subscription_current_period_end = _period_end(sub) or school.subscription_current_period_end
 
 
@@ -199,7 +202,7 @@ async def stripe_webhook(
             school.stripe_customer_id = obj.get("customer") or school.stripe_customer_id
             school.stripe_subscription_id = obj.get("subscription") or school.stripe_subscription_id
             if obj.get("payment_status") in ("paid", "no_payment_required"):
-                school.subscription_status = SubscriptionStatus.active
+                set_subscription_status(school, SubscriptionStatus.active)
             if s.stripe_secret_key and school.stripe_subscription_id:
                 try:
                     stripe.api_key = s.stripe_secret_key
@@ -212,12 +215,12 @@ async def stripe_webhook(
         if school:
             _apply_subscription(school, obj)
             if etype == "customer.subscription.deleted":
-                school.subscription_status = SubscriptionStatus.canceled
+                set_subscription_status(school, SubscriptionStatus.canceled)
     elif etype in ("invoice.paid", "invoice.payment_succeeded"):
         sub_id = obj.get("subscription") or ((obj.get("parent") or {}).get("subscription_details") or {}).get("subscription")
         school = await _school_for(db, subscription_id=sub_id, customer_id=obj.get("customer"))
         if school:
-            school.subscription_status = SubscriptionStatus.active
+            set_subscription_status(school, SubscriptionStatus.active)
             lines = (obj.get("lines") or {}).get("data") or []
             if lines and (lines[0].get("period") or {}).get("end"):
                 school.subscription_current_period_end = _ts(lines[0]["period"]["end"])
@@ -225,7 +228,7 @@ async def stripe_webhook(
         sub_id = obj.get("subscription") or ((obj.get("parent") or {}).get("subscription_details") or {}).get("subscription")
         school = await _school_for(db, subscription_id=sub_id, customer_id=obj.get("customer"))
         if school:
-            school.subscription_status = SubscriptionStatus.past_due
+            set_subscription_status(school, SubscriptionStatus.past_due)
 
     if school:
         await audit(db, "UPDATE_SUBSCRIPTION", school_id=school.id, target=f"stripe:{event['id']}",

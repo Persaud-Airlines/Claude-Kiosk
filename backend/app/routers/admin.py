@@ -4,15 +4,16 @@ from __future__ import annotations
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..core.audit import audit
 from ..core.config import get_settings
 from ..core.database import get_db
 from ..core.deps import get_school_or_404, require_supersudo
-from ..core.security import hash_password, utcnow, validate_password_strength
+from ..core.security import hash_password, utcnow, validate_password_strength, verify_password
 from ..models import (
+    CardScanSession,
     Classroom,
     HallPassEvent,
     KioskDevice,
@@ -20,10 +21,14 @@ from ..models import (
     PairingStatus,
     Role,
     School,
+    SecurityAuditLog,
+    Student,
+    StudentFlag,
+    StudentFlagExemption,
     SubscriptionStatus,
     User,
 )
-from ..schemas import SchoolCreate, SchoolOut
+from ..schemas import SchoolCreate, SchoolDelete, SchoolOut
 from ..services.timeutil import is_valid_timezone
 from .kiosks import is_online
 
@@ -145,6 +150,57 @@ async def provision_school(
                 target=f"school:{school.id}")
     await db.commit()
     return school
+
+
+@router.delete("/schools/{school_id}", status_code=204)
+async def delete_school(
+    school_id: uuid.UUID, body: SchoolDelete, request: Request,
+    user: User = Depends(require_supersudo), db: AsyncSession = Depends(get_db),
+):
+    """Permanently deletes a school and everything belonging to it (rooms, students, sign-ins, staff, kiosks).
+
+    Safety checks: the school name must be typed exactly and the operator must re-enter their password.
+    Its Stripe subscription is cancelled first; if that fails, nothing is deleted. A deletion record with
+    counts (no student names) is kept in the platform audit log.
+    """
+    school = await get_school_or_404(db, school_id)
+    if body.confirm_school_name != school.name:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Type the school name exactly to confirm")
+    if not verify_password(body.password, user.password_hash):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Password is incorrect")
+    if school.stripe_subscription_id:
+        s = get_settings()
+        if not s.stripe_secret_key:
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Stripe is not configured; cancel the subscription first")
+        import stripe
+
+        stripe.api_key = s.stripe_secret_key
+        try:
+            stripe.Subscription.cancel(school.stripe_subscription_id)
+        except stripe.StripeError as exc:
+            if getattr(exc, "http_status", None) != 404:  # already cancelled is fine
+                raise HTTPException(status.HTTP_502_BAD_GATEWAY, "Could not cancel the Stripe subscription; school not deleted")
+
+    counts: dict[str, int] = {}
+    for label, model, cond in (
+        ("events", HallPassEvent, HallPassEvent.school_id == school_id),
+        ("flags", StudentFlag, StudentFlag.school_id == school_id),
+        ("scans", CardScanSession, CardScanSession.school_id == school_id),
+        ("exemptions", StudentFlagExemption, StudentFlagExemption.school_id == school_id),
+        ("audit", SecurityAuditLog, SecurityAuditLog.school_id == school_id),
+        ("kiosks", KioskDevice, KioskDevice.school_id == school_id),
+        ("students", Student, Student.school_id == school_id),
+        ("classrooms", Classroom, Classroom.school_id == school_id),
+        ("users", User, User.school_id == school_id),
+    ):
+        counts[label] = (await db.execute(delete(model).where(cond))).rowcount or 0
+    school_name = school.name
+    await db.delete(school)
+    db.add(SecurityAuditLog(
+        actor_user_id=user.id, school_id=None, action="DELETE_SCHOOL", target_resource=f"school:{school_id}",
+        details={"school_name": school_name, **counts}, ip_address=None, user_agent=None,
+    ))
+    await db.commit()
 
 
 @router.get("/schools/{school_id}/classroom-count")

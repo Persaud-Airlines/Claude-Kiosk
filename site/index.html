@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>EduSafe by DE-TECH-TIVE TECHNOLOGIES Inc: classroom sign-out and emergency roll-call</title>
+  <meta name="description" content="EduSafe is a classroom sign-out kiosk and staff portal from DE-TECH-TIVE TECHNOLOGIES Inc. Live sign-outs, lockdown and fire roll-call, and privacy-first records." />
+  <meta name="robots" content="index, follow" />
+  <link rel="icon" href="/shield.svg" type="image/svg+xml" />
+  <style>
+    :root { --ink:#0b1428; --muted:#4a5568; --line:#e2e8f0; --bg:#f8fafc; --brand:#1f57c9; --brand-dark:#1a46a1; --accent:#38bdf8; }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; color: var(--ink); background: #fff; line-height: 1.6; }
+    a { color: var(--brand); }
+    header { background: #0b1428; color: #fff; }
+    .wrap { max-width: 1080px; margin: 0 auto; padding: 0 20px; }
+    nav { display: flex; align-items: center; justify-content: space-between; padding: 16px 0; gap: 16px; flex-wrap: wrap; }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; letter-spacing: .02em; color: #fff; text-decoration: none; }
+    .brand small { display: block; font-weight: 500; color: #94a3b8; font-size: 11px; letter-spacing: .08em; }
+    .links { display: flex; gap: 18px; flex-wrap: wrap; }
+    .links a { color: #cbd5e1; text-decoration: none; font-size: 14px; }
+    .btn { display: inline-block; padding: 12px 20px; border-radius: 10px; font-weight: 700; text-decoration: none; font-size: 15px; }
+    .btn-primary { background: var(--brand); color: #fff; }
+    .btn-primary:hover { background: var(--brand-dark); }
+    .btn-ghost { border: 1px solid #334155; color: #fff; }
+    .hero { background: linear-gradient(135deg, #0b1428, #14213d 60%, #1a46a1); color: #fff; padding: 72px 0 84px; }
+    .hero h1 { font-size: clamp(32px, 5vw, 52px); line-height: 1.1; margin: 0 0 18px; letter-spacing: -.01em; }
+    .hero p { font-size: 18px; color: #cbd5e1; max-width: 680px; margin: 0 0 28px; }
+    .eyebrow { color: var(--accent); font-weight: 700; font-size: 13px; letter-spacing: .12em; text-transform: uppercase; margin-bottom: 12px; }
+    .ctas { display: flex; gap: 12px; flex-wrap: wrap; }
+    section { padding: 64px 0; }
+    section.alt { background: var(--bg); }
+    h2 { font-size: 30px; margin: 0 0 12px; letter-spacing: -.01em; }
+    .lead { color: var(--muted); max-width: 720px; margin: 0 0 32px; font-size: 17px; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 18px; }
+    .card { background: #fff; border: 1px solid var(--line); border-radius: 14px; padding: 22px; }
+    .card h3 { margin: 0 0 8px; font-size: 18px; }
+    .card p { margin: 0; color: var(--muted); font-size: 15px; }
+    .step { display: inline-flex; width: 32px; height: 32px; border-radius: 50%; align-items: center; justify-content: center; background: var(--brand); color: #fff; font-weight: 800; margin-bottom: 12px; }
+    .price { font-size: 56px; font-weight: 800; letter-spacing: -.02em; }
+    .price span { font-size: 18px; font-weight: 600; color: var(--muted); }
+    ul.checks { padding: 0; list-style: none; margin: 18px 0 0; }
+    ul.checks li { padding: 6px 0 6px 28px; position: relative; color: var(--muted); }
+    ul.checks li::before { content: "✓"; position: absolute; left: 0; color: #16a34a; font-weight: 800; }
+    footer { background: #0b1428; color: #94a3b8; padding: 28px 0; font-size: 14px; }
+    footer a { color: #cbd5e1; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="wrap">
+      <nav aria-label="Main">
+        <a class="brand" href="/">
+          <span>EduSafe<small>by DE-TECH-TIVE TECHNOLOGIES Inc</small></span>
+        </a>
+        <div class="links">
+          <a href="#how">How it works</a>
+          <a href="#emergencies">Emergencies</a>
+          <a href="#privacy">Privacy</a>
+          <a href="#pricing">Pricing</a>
+          <a href="#contact">Contact</a>
+          <a class="btn btn-ghost" href="/app/login">Staff sign in</a>
+        </div>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <div class="hero">
+      <div class="wrap">
+        <div class="eyebrow">Classroom accountability</div>
+        <h1>Know where every student is, in seconds.</h1>
+        <p>EduSafe is a classroom sign-out and sign-in kiosk with a live portal for schools. Students choose where they are going, tap their student card, and staff see who is out of class, for how long, and where they went.</p>
+        <div class="ctas">
+          <a class="btn btn-primary" href="/app/login">Staff sign in</a>
+          <a class="btn btn-ghost" href="#contact">Request a demo</a>
+        </div>
+      </div>
+    </div>
+
+    <section id="how">
+      <div class="wrap">
+        <h2>How it works</h2>
+        <p class="lead">Built for a busy classroom: a few taps at the door, and a live view for the office.</p>
+        <div class="grid">
+          <div class="card"><div class="step">1</div><h3>Choose a destination</h3><p>Washroom, Library, Office, and other destinations your school sets.</p></div>
+          <div class="card"><div class="step">2</div><h3>Present a student card</h3><p>The kiosk reads the name on the card and asks the student to confirm it.</p></div>
+          <div class="card"><div class="step">3</div><h3>Staff see it live</h3><p>The portal updates in real time, with flags when a student goes out too often or stays out too long.</p></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="emergencies" class="alt">
+      <div class="wrap">
+        <h2>Lockdown and fire emergencies</h2>
+        <p class="lead">One button switches every kiosk in the school to sign-in only, so the roll-call is always complete.</p>
+        <div class="grid">
+          <div class="card"><h3>Sign-in only</h3><p>During a lockdown or fire, kiosks record students coming in. Sign-outs are not accepted.</p></div>
+          <div class="card"><h3>Emergency locator</h3><p>Find any student's current room and full movement history in seconds.</p></div>
+          <div class="card"><h3>Roll-call view</h3><p>See who is accounted for, who is signed out, and who has not yet checked in, room by room.</p></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="privacy">
+      <div class="wrap">
+        <h2>Privacy and security by design</h2>
+        <p class="lead">EduSafe handles student information, so it is built to keep as little as possible for as short a time as possible.</p>
+        <div class="grid">
+          <div class="card"><h3>Card images are not stored</h3><p>Card photos are read in memory and discarded. Only the name and the time are kept.</p></div>
+          <div class="card"><h3>Records erased automatically</h3><p>Sign-in history, flags, and audit entries are erased after 90 or 180 days, as chosen by the school.</p></div>
+          <div class="card"><h3>Encrypted sensitive notes</h3><p>Medical and accommodation details are encrypted at rest and visible only to school administrators.</p></div>
+          <div class="card"><h3>Strong staff sign-in</h3><p>Password with optional authenticator app, or Google sign-in limited to the school's own email domains.</p></div>
+          <div class="card"><h3>Everything is logged</h3><p>Sign-ins, changes, and access to sensitive records are recorded in an audit log that cannot be edited.</p></div>
+          <div class="card"><h3>Secure updates</h3><p>Kiosk software updates are signed and only installed after a school administrator approves them.</p></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="pricing" class="alt">
+      <div class="wrap">
+        <h2>Simple pricing</h2>
+        <p class="lead">One subscription per school, billed monthly to the school or its board.</p>
+        <div class="card" style="max-width:520px">
+          <div class="price">$19.99 <span>/ school / month</span></div>
+          <ul class="checks">
+            <li>Staff portal for principals, administrators, and teachers</li>
+            <li>Live sign-in and sign-out feed, locator, and roll-call</li>
+            <li>Emergency lockdown and fire modes</li>
+            <li>Automatic record retention (90 or 180 days)</li>
+            <li>Kiosk monitoring and secure software updates</li>
+          </ul>
+          <p style="margin-top:18px">Kiosk hardware is quoted separately. Schools that stop paying keep emergency lockdown and fire functions; routine kiosk use pauses 7 days after the subscription lapses.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="contact">
+      <div class="wrap">
+        <h2>Talk to us</h2>
+        <p class="lead">Request a demo, get a quote for kiosks, or set up a school or board account.</p>
+        <p><a class="btn btn-primary" href="mailto:contact@detechtive.ca?subject=EduSafe%20enquiry">Email contact@detechtive.ca</a></p>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <p>EduSafe is a product of DE-TECH-TIVE TECHNOLOGIES Inc. &copy; 2026. <a href="/app/login">Staff sign in</a></p>
+    </div>
+  </footer>
+</body>
+</html>

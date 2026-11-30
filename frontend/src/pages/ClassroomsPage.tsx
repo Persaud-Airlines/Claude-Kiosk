@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { Pencil, Plus, Trash2 } from "lucide-react";
 import { ErrorNote, Modal, PageHeader, Spinner } from "../components/ui";
+import { TypedDeleteModal } from "../components/TypedDeleteModal";
 import { api, ApiError, type Classroom, type User } from "../lib/api";
 import { isAdminRole, useAuth } from "../lib/auth";
 
@@ -65,16 +66,22 @@ function RoomModal({ room, teachers, onClose, onSaved }: { room: Classroom | nul
       setError(err instanceof ApiError ? err.message : "Failed");
     }
   };
-  const remove = async () => {
-    if (!room || !confirm(`Delete Room ${room.room_number}?`)) return;
+  const [deleting, setDeleting] = useState(false);
+  const doDelete = async (password: string): Promise<string | null> => {
+    if (!room) return "No room selected";
     try {
-      await api(`/api/v1/schools/classrooms/${room.id}`, { method: "DELETE" });
+      await api(`/api/v1/schools/classrooms/${room.id}`, {
+        method: "DELETE",
+        json: { confirm_room_number: room.room_number, password },
+      });
       onSaved();
+      return null;
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Failed");
+      return err instanceof ApiError ? err.message : "Failed";
     }
   };
   return (
+    <>
     <Modal open onClose={onClose} title={room ? `Edit Room ${room.room_number}` : "Add classroom"}>
       <form onSubmit={submit} className="space-y-4">
         <div><label className="label">Room number</label><input className="input" required value={num} onChange={(e) => setNum(e.target.value)} placeholder="204 or Lab B" /></div>
@@ -88,10 +95,21 @@ function RoomModal({ room, teachers, onClose, onSaved }: { room: Classroom | nul
         </div>
         <ErrorNote error={error} />
         <div className="flex items-center justify-between">
-          {room ? <button type="button" className="btn-ghost text-red-600" onClick={remove}><Trash2 className="h-4 w-4" /> Delete</button> : <span />}
+          {room ? <button type="button" className="btn-ghost text-red-600" onClick={() => setDeleting(true)}><Trash2 className="h-4 w-4" /> Delete</button> : <span />}
           <div className="flex gap-2"><button type="button" className="btn-secondary" onClick={onClose}>Cancel</button><button className="btn-primary">Save</button></div>
         </div>
       </form>
     </Modal>
+    {room && (
+      <TypedDeleteModal
+        open={deleting}
+        title={`Delete Room ${room.room_number}`}
+        warning="This permanently deletes the room, its sign-in history and its flags. Its kiosks will factory-reset. This cannot be undone."
+        expected={room.room_number}
+        onClose={() => setDeleting(false)}
+        onConfirm={doDelete}
+      />
+    )}
+    </>
   );
 }

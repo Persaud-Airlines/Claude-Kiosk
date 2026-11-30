@@ -146,6 +146,14 @@ class School(Base):
     kiosk_admin_pin_hash: Mapped[str | None] = mapped_column(String(200))
     lockdown_active: Mapped[bool] = mapped_column(Boolean, default=False)
     lockdown_started_at: Mapped[datetime | None] = mapped_column(TZDateTime)
+    fire_active: Mapped[bool] = mapped_column(Boolean, default=False)
+    fire_started_at: Mapped[datetime | None] = mapped_column(TZDateTime)
+    # How long sign-in records are kept before they are erased automatically: 90 or 180 days.
+    record_retention_days: Mapped[int] = mapped_column(Integer, default=90)
+    # When the subscription stopped being paid. Kiosks become unavailable 7 days after this (see billing_policy).
+    subscription_lapsed_at: Mapped[datetime | None] = mapped_column(TZDateTime)
+    # Staff may sign in with Google only if their Google account uses one of these domains.
+    allowed_email_domains: Mapped[list[str]] = mapped_column(JSON, default=list)
     created_at: Mapped[datetime] = mapped_column(TZDateTime, default=utcnow)
 
     board: Mapped[OrganizationBoard | None] = relationship(back_populates="schools")
@@ -175,6 +183,7 @@ class User(Base):
     school_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("schools.id", ondelete="CASCADE"), index=True)
     mfa_secret: Mapped[str | None] = mapped_column(EncryptedText)
     mfa_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    google_subject: Mapped[str | None] = mapped_column(String(255), unique=True)  # Google account id (sub)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     token_version: Mapped[int] = mapped_column(Integer, default=0)
     failed_login_count: Mapped[int] = mapped_column(Integer, default=0)

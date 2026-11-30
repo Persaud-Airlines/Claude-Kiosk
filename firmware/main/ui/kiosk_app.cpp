@@ -200,6 +200,10 @@ void KioskApp::applyPending(void *arg)
     auto *self = static_cast<KioskApp *>(arg);
     self->asyncQueued_ = false;
     KioskState next = self->pendingState_;
+    if (next != KioskState::BOOT_SPLASH && next != KioskState::SETUP_WIZARD && next != KioskState::UNAVAILABLE &&
+        self->restrictedNow()) {
+        next = KioskState::UNAVAILABLE;
+    }
     self->leaveState(self->state_);
     self->state_ = next;
     lv_obj_clean(self->content_);
@@ -240,6 +244,7 @@ void KioskApp::applyPending(void *arg)
     case KioskState::CONFIRM_IDENTITY: self->buildConfirm(); break;
     case KioskState::SUCCESS_FEEDBACK: self->buildSuccess(); break;
     case KioskState::MANUAL_ENTRY: self->buildManualEntry(); break;
+    case KioskState::UNAVAILABLE: self->buildUnavailable(); break;
     }
 }
 
@@ -335,9 +340,9 @@ void KioskApp::refreshTopBar()
     std::string room = std::string(tr(S::Room)) + " " + cfg_.roomNumber;
     lv_label_set_text(tbSchool_, school.c_str());
     lv_label_set_text(tbRoom_, room.c_str());
-    lv_label_set_text(tbLockdown_, tr(S::Lockdown));
+    lv_label_set_text(tbLockdown_, cfg_.emergency == "FIRE" ? tr(S::FireBanner) : tr(S::Lockdown));
     // School name shrinks (with "…") to whatever the room label leaves free.
-    bool ld = cfg_.lockdown;
+    bool ld = emergencyNow();
     lv_obj_update_layout(tbRoom_);
     lv_coord_t free_w = 470 - lv_obj_get_width(tbRoom_) - 10;
     for (lv_obj_t *l : {tbSchool_, tbLockdown_}) {
@@ -456,11 +461,23 @@ void KioskApp::handle(UiMsg &m)
         break;
     case Msg::ConfigUpdated: {
         bool destChanged = joinDestinations(cfg_.destinations) != joinDestinations(m.cfg.destinations);
+        bool modeChanged = m.cfg.emergency != cfg_.emergency || m.cfg.restricted != cfg_.restricted;
         cfg_ = m.cfg;
         if (!onWizard && state_ != KioskState::BOOT_SPLASH) refreshTopBar();
         if (destChanged && state_ == KioskState::SIGNOUT_SELECT) go(KioskState::SIGNOUT_SELECT);
+        if (!onWizard && state_ != KioskState::BOOT_SPLASH && restrictedNow() && state_ != KioskState::UNAVAILABLE) {
+            go(KioskState::HOME);  // redirected to the unavailable screen
+        } else if (modeChanged && (state_ == KioskState::HOME || state_ == KioskState::UNAVAILABLE)) {
+            go(KioskState::HOME);  // emergency started or ended: rebuild the home screen
+        }
         break;
     }
+    case Msg::Unavailable:
+        if (!onWizard && !emergencyNow()) {
+            cfg_.restricted = true;
+            go(KioskState::UNAVAILABLE);
+        }
+        break;
     case Msg::NetStatus:
         if (!onWizard && state_ != KioskState::BOOT_SPLASH) refreshTopBar();
         break;
@@ -868,16 +885,27 @@ void KioskApp::buildPairing()
 void KioskApp::buildHome()
 {
     setFullscreen(false);
+    if (emergencyNow()) {
+        // Lockdown or fire: a single, full-width sign-in button. Sign-outs are not offered.
+        lv_obj_t *in = button(content_, UI_PAD, UI_PAD, LCD_H_RES - 2 * UI_PAD, 392, SIGN_IN, tr(S::SignIn),
+                              &dt_font_bold_56, TEXT, ICON_SIGN_IN, &dt_icons_120);
+        lv_obj_set_style_radius(in, 24, 0);
+        lv_obj_set_style_border_width(in, 8, 0);
+        lv_obj_set_style_border_color(in, C(0xFFFFFF), 0);
+        onClick(in, [](lv_event_t *) {
+            auto &a = KioskApp::get();
+            a.mode_ = ScanMode::SIGN_IN;
+            a.destination_.clear();
+            a.go(KioskState::CAMERA_SCAN);
+        });
+        return;
+    }
     lv_obj_t *out = button(content_, UI_PAD, UI_PAD, 376, 392, SIGN_OUT, tr(S::SignOut), &dt_font_bold_56, TEXT,
                            ICON_SIGN_OUT, &dt_icons_120);
     lv_obj_t *in = button(content_, UI_PAD * 2 + 376, UI_PAD, 376, 392, SIGN_IN, tr(S::SignIn), &dt_font_bold_56, TEXT,
                           ICON_SIGN_IN, &dt_icons_120);
     lv_obj_set_style_radius(out, 24, 0);
     lv_obj_set_style_radius(in, 24, 0);
-    if (cfg_.lockdown) {
-        lv_obj_set_style_border_width(in, 8, 0);
-        lv_obj_set_style_border_color(in, C(0xFFFFFF), 0);
-    }
     onClick(out, [](lv_event_t *) {
         auto &a = KioskApp::get();
         a.mode_ = ScanMode::SIGN_OUT;
@@ -889,6 +917,41 @@ void KioskApp::buildHome()
         a.destination_.clear();
         a.go(KioskState::CAMERA_SCAN);
     });
+}
+
+/** Invisible area: press and hold for 5 seconds to open diagnostics (support access on any screen). */
+void KioskApp::addDiagnosticsHotspot(lv_obj_t *parent, lv_coord_t w, lv_coord_t h)
+{
+    lv_obj_t *hs = lv_obj_create(parent);
+    lv_obj_remove_style_all(hs);
+    lv_obj_set_size(hs, w, h);
+    lv_obj_align(hs, LV_ALIGN_TOP_LEFT, 0, 0);
+    lv_obj_add_flag(hs, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(
+        hs,
+        [](lv_event_t *e) {
+            auto &app = KioskApp::get();
+            lv_event_code_t code = lv_event_get_code(e);
+            if (code == LV_EVENT_PRESSED) {
+                app.pressStartMs_ = ms();
+                app.diagFired_ = false;
+            } else if (code == LV_EVENT_PRESSING && !app.diagFired_ &&
+                       lv_tick_elaps(app.pressStartMs_) >= DT_DIAG_LONG_PRESS_MS) {
+                app.diagFired_ = true;
+                app.showDiagnostics();
+            }
+        },
+        LV_EVENT_ALL, nullptr);
+}
+
+void KioskApp::buildUnavailable()
+{
+    setFullscreen(true);
+    addDiagnosticsHotspot(content_, LCD_H_RES, UI_TOPBAR_H);
+    lv_obj_t *icon = label(content_, ICON_WARNING, &dt_icons_56, STATUS_WARN);
+    lv_obj_align(icon, LV_ALIGN_TOP_MID, 0, 140);
+    lv_obj_t *msg = wrapLabel(content_, tr(S::Unavailable), &dt_font_bold_40, 680, TEXT, LV_TEXT_ALIGN_CENTER);
+    lv_obj_align(msg, LV_ALIGN_TOP_MID, 0, 230);
 }
 
 void KioskApp::buildSignoutSelect()
@@ -1090,10 +1153,14 @@ void KioskApp::buildConfirm()
 
     confirmBtnRow_ = box(content_, 0, 290, LCD_H_RES, 120, BG);
     lv_obj_set_style_bg_opa(confirmBtnRow_, LV_OPA_TRANSP, 0);
-    lv_obj_t *cancel = button(confirmBtnRow_, 16, 8, 240, 104, RED, tr(S::Cancel), &dt_font_bold_28, TEXT, ICON_XMARK, &dt_icons_32);
-    lv_obj_t *retake = button(confirmBtnRow_, 280, 8, 240, 104, YELLOW, tr(S::Retake), &dt_font_bold_28, DARK_TEXT, ICON_RETAKE, &dt_icons_32);
-    lv_obj_t *confirm = button(confirmBtnRow_, 544, 8, 240, 104, GREEN, tr(S::Confirm), &dt_font_bold_28, TEXT, ICON_CHECK, &dt_icons_32);
-    onClick(cancel, [](lv_event_t *) {
+    const bool emergency = emergencyNow();
+    lv_obj_t *cancel = emergency ? nullptr
+                                 : button(confirmBtnRow_, 16, 8, 240, 104, RED, tr(S::Cancel), &dt_font_bold_28, TEXT, ICON_XMARK, &dt_icons_32);
+    lv_obj_t *retake = button(confirmBtnRow_, emergency ? 16 : 280, 8, emergency ? 380 : 240, 104, YELLOW, tr(S::Retake),
+                              &dt_font_bold_28, DARK_TEXT, ICON_RETAKE, &dt_icons_32);
+    lv_obj_t *confirm = button(confirmBtnRow_, emergency ? 404 : 544, 8, emergency ? 380 : 240, 104, GREEN, tr(S::Confirm),
+                               &dt_font_bold_28, TEXT, ICON_CHECK, &dt_icons_32);
+    if (cancel) onClick(cancel, [](lv_event_t *) {
         auto &a = KioskApp::get();
         if (!a.submitting_) a.go(KioskState::HOME);
     });

@@ -73,11 +73,12 @@ export default function LockdownPage() {
     search(q);
   };
 
-  const toggle = async (active: boolean) => {
+  const toggle = async (kind: "LOCKDOWN" | "FIRE", active: boolean) => {
     if (!schoolId) return;
-    if (!confirm(active ? "START a lockdown roll-call for the whole school?" : "END the lockdown roll-call?")) return;
+    const name = kind === "LOCKDOWN" ? "lockdown roll-call" : "fire emergency";
+    if (!confirm(active ? `START the ${name} for the whole school? Kiosks switch to sign-in only.` : `END the ${name}?`)) return;
     try {
-      await api(`/api/v1/schools/${schoolId}/lockdown?active=${active}`, { method: "POST" });
+      await api(`/api/v1/schools/${schoolId}/emergency?kind=${kind}&active=${active}`, { method: "POST" });
       await reloadSchool();
       await loadRoll();
     } catch (err) {
@@ -91,11 +92,18 @@ export default function LockdownPage() {
         title="Emergency / Lockdown Locator"
         subtitle="Find any student's current confirmed location and see who is accounted for in every classroom."
         actions={
-          school?.lockdown_active ? (
-            user?.role !== "TEACHER" && <button className="btn-secondary" onClick={() => toggle(false)}><ShieldOff className="h-4 w-4" /> End lockdown</button>
-          ) : (
-            <button className="btn-danger" onClick={() => toggle(true)}><ShieldAlert className="h-4 w-4" /> Start lockdown roll-call</button>
-          )
+          <>
+            {school?.lockdown_active ? (
+              user?.role !== "TEACHER" && <button className="btn-secondary" onClick={() => toggle("LOCKDOWN", false)}><ShieldOff className="h-4 w-4" /> End lockdown</button>
+            ) : (
+              <button className="btn-danger" onClick={() => toggle("LOCKDOWN", true)}><ShieldAlert className="h-4 w-4" /> Start lockdown</button>
+            )}
+            {school?.fire_active ? (
+              user?.role !== "TEACHER" && <button className="btn-secondary" onClick={() => toggle("FIRE", false)}><ShieldOff className="h-4 w-4" /> End fire emergency</button>
+            ) : (
+              <button className="btn-danger" onClick={() => toggle("FIRE", true)}><ShieldAlert className="h-4 w-4" /> Start fire emergency</button>
+            )}
+          </>
         }
       />
 

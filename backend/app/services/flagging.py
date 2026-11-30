@@ -220,19 +220,11 @@ async def run_scan_once() -> int:
 
 
 async def purge_expired_data() -> None:
-    """Data-minimization: drop events, scan sessions and flags beyond the retention window."""
-    from ..models import CardScanSession
-
-    s = get_settings()
-    cutoff = utcnow() - timedelta(days=s.data_retention_days)
-    scan_cutoff = utcnow() - timedelta(hours=s.scan_session_ttl_hours)
-    from sqlalchemy import delete
+    """Data minimisation: erase dated records past each school's retention period."""
+    from .retention import purge_expired
 
     async with get_sessionmaker()() as db:
-        await db.execute(delete(StudentFlag).where(StudentFlag.created_at < cutoff))
-        await db.execute(delete(HallPassEvent).where(HallPassEvent.occurred_at_utc < cutoff))
-        await db.execute(delete(CardScanSession).where(CardScanSession.created_at < scan_cutoff))
-        await db.commit()
+        await purge_expired(db)
 
 
 async def background_loop(stop: asyncio.Event) -> None:

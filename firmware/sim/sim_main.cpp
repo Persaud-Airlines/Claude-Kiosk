@@ -185,6 +185,7 @@ KioskConfig demoConfig(bool lockdown)
     c.posixTz = "EST5EDT,M3.2.0,M11.1.0";
     c.destinations = {"Washroom", "Office", "Library", "Guidance", "Water", "Other"};
     c.lockdown = lockdown;
+    c.emergency = lockdown ? "LOCKDOWN" : "NONE";
     return c;
 }
 
@@ -386,13 +387,50 @@ int main(int argc, char **argv)
     tap(710, 56 + 290 + 48);      // Type my name
     run(300);
     shot("15_manual_entry");
-    tap(100, 40);                 // BACK
-    tap(100, 40);                 // BACK -> HOME
+    tap(100, 82);                 // BACK (below the top bar)
+    tap(100, 82);                 // BACK -> HOME
     run(200);
+    auto *normal = new UiMsg();   // back to normal mode before opening diagnostics
+    normal->type = Msg::ConfigUpdated;
+    normal->cfg = dt::demoConfig(false);
+    dt::post_ui(normal);
+    run(300);
+    // Fire emergency: sign-in only, top bar says FIRE, no Cancel on the confirmation screen.
+    dt::KioskConfig fire = dt::demoConfig(false);
+    fire.emergency = "FIRE";
+    auto *fm = new UiMsg();
+    fm->type = Msg::ConfigUpdated;
+    fm->cfg = fire;
+    dt::post_ui(fm);
+    run(300);
+    shot("17_home_fire");
+    tap(400, 56 + 16 + 196);      // SIGN IN (full width during an emergency)
+    run(400);
+    auto *fdet = new UiMsg();
+    fdet->type = Msg::ScanDetected;
+    fdet->a = "Jordan";
+    fdet->b = "Taylor";
+    fdet->c = "0f6c2a8e-1d5b-4c3e-9a77-5e2b8d1c4f91";
+    fdet->f = 0.95f;
+    dt::post_ui(fdet);
+    run(300);
+    shot("18_emergency_confirm");
+
+    // Subscription lapsed beyond grace: normal use is disabled.
+    dt::KioskConfig lapsed = dt::demoConfig(false);
+    lapsed.emergency = "NONE";
+    lapsed.restricted = true;
+    auto *lm = new UiMsg();
+    lm->type = Msg::ConfigUpdated;
+    lm->cfg = lapsed;
+    dt::post_ui(lm);
+    run(300);
+    shot("19_unavailable");
     g_tx = 700, g_ty = 28, g_pressed = true;  // 5 s hidden long-press on the clocks
     run(5300);
     g_pressed = false;
     run(200);
     shot("16_diagnostics");
+
     return 0;
 }

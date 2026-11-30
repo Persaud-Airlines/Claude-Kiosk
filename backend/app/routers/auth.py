@@ -1,11 +1,14 @@
 """Staff authentication: Argon2id passwords, JWT access + rotating refresh cookie, TOTP MFA, lockout."""
 from __future__ import annotations
 
+import secrets
 import uuid
 from datetime import timedelta
 
+import httpx
 import jwt
 from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response, status
+from fastapi.responses import RedirectResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -27,7 +30,8 @@ from ..core.security import (
     verify_password,
     verify_totp,
 )
-from ..models import User
+from ..models import Role, School, User
+from ..services import google_oauth
 from ..schemas import (
     LoginRequest,
     MfaConfirm,
@@ -40,6 +44,9 @@ from ..schemas import (
 
 router = APIRouter(prefix="/api/v1/auth", tags=["auth"])
 REFRESH_COOKIE = "dt_refresh"
+MFA_COOKIE = "dt_mfa"  # pending second factor after Google sign-in (httpOnly, 5 minutes)
+OAUTH_COOKIE = "dt_oauth"  # PKCE verifier + state for the Google sign-in in progress (httpOnly, 10 minutes)
+SAFE_NEXT = ("/app/", "/app")
 # Pre-computed dummy hash: equalizes timing for unknown e-mails (prevents user enumeration)
 _DUMMY_HASH = hash_password("dummy-password-for-timing-equalization!")
 
@@ -118,8 +125,11 @@ async def login(body: LoginRequest, request: Request, response: Response, db: As
 @router.post("/mfa/verify", response_model=TokenResponse)
 async def mfa_verify(body: MfaVerifyRequest, request: Request, response: Response, db: AsyncSession = Depends(get_db)):
     enforce(request, "auth", get_settings().rate_limit_auth_per_minute)
+    mfa_token = body.mfa_token or request.cookies.get(MFA_COOKIE)
+    if not mfa_token:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "MFA session expired; sign in again")
     try:
-        payload = decode_token(body.mfa_token, "mfa")
+        payload = decode_token(mfa_token, "mfa")
         user = await db.get(User, uuid.UUID(payload["sub"]))
     except (jwt.PyJWTError, ValueError):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "MFA session expired; sign in again")
@@ -131,6 +141,7 @@ async def mfa_verify(body: MfaVerifyRequest, request: Request, response: Respons
     user.last_login_at = utcnow()
     await audit(db, "LOGIN_SUCCESS", request=request, actor_user_id=user.id, school_id=user.school_id, details={"mfa": True})
     await db.commit()
+    response.delete_cookie(MFA_COOKIE, path="/api/v1/auth")
     return _issue(user, response)
 
 
@@ -220,3 +231,102 @@ async def mfa_disable(
     user.token_version += 1
     await audit(db, "MFA_DISABLED", request=request, actor_user_id=user.id, school_id=user.school_id)
     await db.commit()
+
+
+# ---------------------------------------------------------------------------------- Google sign-in
+def _login_redirect(error: str | None = None) -> RedirectResponse:
+    target = "/app/login" + (f"?error={error}" if error else "")
+    response = RedirectResponse(target, status_code=302)
+    response.delete_cookie(OAUTH_COOKIE, path="/api/v1/auth")
+    return response
+
+
+@router.get("/google/start")
+async def google_start(request: Request, next: str = "/app/"):
+    """Starts Google sign-in. Staff accounts only; the platform operator uses password + authenticator app."""
+    if not google_oauth.configured():
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Google sign-in is not configured")
+    enforce(request, "auth", get_settings().rate_limit_auth_per_minute)
+    safe_next = next if next in SAFE_NEXT else "/app/"
+    verifier, challenge = google_oauth.new_pkce()
+    state = secrets.token_urlsafe(32)
+    nonce = secrets.token_urlsafe(24)
+    pending = create_token("oauth", "oauth_state", timedelta(minutes=10),
+                           {"state": state, "nonce": nonce, "verifier": verifier, "next": safe_next})
+    response = RedirectResponse(google_oauth.authorization_url(state, nonce, challenge), status_code=302)
+    response.set_cookie(OAUTH_COOKIE, pending, max_age=600, httponly=True, secure=get_settings().secure_cookies,
+                        samesite="lax", path="/api/v1/auth")
+    return response
+
+
+@router.get("/google/callback")
+async def google_callback(
+    request: Request,
+    code: str | None = None,
+    state: str | None = None,
+    error: str | None = None,
+    dt_oauth: str | None = Cookie(default=None),
+    db: AsyncSession = Depends(get_db),
+):
+    enforce(request, "auth", get_settings().rate_limit_auth_per_minute)
+    if error or not code:
+        return _login_redirect("google_cancelled")
+    if not dt_oauth:
+        return _login_redirect("google_session_expired")
+    try:
+        pending = decode_token(dt_oauth, "oauth_state")
+    except jwt.PyJWTError:
+        return _login_redirect("google_session_expired")
+    if not state or not secrets.compare_digest(state, pending["state"]):
+        return _login_redirect("google_state_mismatch")
+    try:
+        tokens = await google_oauth.exchange_code(code, pending["verifier"])
+        claims = google_oauth.verify_id_token(tokens["id_token"], pending["nonce"])
+    except (google_oauth.GoogleSignInError, KeyError, httpx.HTTPError):
+        return _login_redirect("google_failed")
+
+    email = str(claims.get("email", "")).lower()
+    sub = str(claims.get("sub", ""))
+    if not claims.get("email_verified") or not email or not sub:
+        return _login_redirect("google_email_not_verified")
+    # A Google account is matched by its permanent id first; the first sign-in links it by email.
+    user = (await db.execute(select(User).where(User.google_subject == sub))).scalar_one_or_none()
+    if user is None:
+        user = (await db.execute(select(User).where(func.lower(User.email) == email))).scalar_one_or_none()
+    if user is None:
+        await audit(db, "LOGIN_FAILED", request=request, target=f"google:{email}", details={"reason": "not_registered"}, commit=True)
+        return _login_redirect("google_account_not_registered")
+    if user.role == Role.SUPERSUDO:
+        return _login_redirect("use_password_login")
+    if not user.is_active:
+        return _login_redirect("account_disabled")
+    school = await db.get(School, user.school_id) if user.school_id else None
+    domain = email.rsplit("@", 1)[-1]
+    if school is None or domain not in [d.lower() for d in (school.allowed_email_domains or [])]:
+        await audit(db, "LOGIN_FAILED", request=request, actor_user_id=user.id, school_id=user.school_id,
+                    details={"reason": "domain_not_allowed", "provider": "google"}, commit=True)
+        return _login_redirect("google_domain_not_allowed")
+    if user.google_subject and user.google_subject != sub:
+        return _login_redirect("google_account_mismatch")
+    user.google_subject = sub
+    user.failed_login_count = 0
+    user.locked_until = None
+
+    if user.mfa_enabled and user.mfa_secret:
+        mfa_token = create_token(str(user.id), "mfa", timedelta(minutes=get_settings().mfa_token_minutes),
+                                 {"ver": user.token_version})
+        await db.commit()
+        response = RedirectResponse("/app/login?mfa=1", status_code=302)
+        response.set_cookie(MFA_COOKIE, mfa_token, max_age=get_settings().mfa_token_minutes * 60, httponly=True,
+                            secure=get_settings().secure_cookies, samesite="strict", path="/api/v1/auth")
+        response.delete_cookie(OAUTH_COOKIE, path="/api/v1/auth")
+        return response
+
+    user.last_login_at = utcnow()
+    await audit(db, "LOGIN_SUCCESS", request=request, actor_user_id=user.id, school_id=user.school_id,
+                details={"provider": "google"})
+    await db.commit()
+    response = RedirectResponse(pending.get("next", "/app/"), status_code=302)
+    _set_refresh_cookie(response, user)
+    response.delete_cookie(OAUTH_COOKIE, path="/api/v1/auth")
+    return response

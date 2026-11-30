@@ -4,16 +4,16 @@ from __future__ import annotations
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..core.audit import audit
 from ..core.database import get_db
 from ..core.deps import ensure_same_school, get_school_or_404, require_admin, require_staff, resolve_school_id
-from ..core.security import hash_password, utcnow
-from ..models import Classroom, EventType, HallPassEvent, KioskDevice, PairingStatus, School, User
-from ..schemas import ClassroomCreate, ClassroomOut, ClassroomUpdate, SchoolOut, SchoolSettingsUpdate
+from ..core.security import hash_password, utcnow, verify_password
+from ..models import Classroom, EventType, HallPassEvent, KioskDevice, PairingStatus, School, StudentFlag, User
+from ..schemas import ClassroomCreate, ClassroomDelete, ClassroomOut, ClassroomUpdate, SchoolOut, SchoolSettingsUpdate
 from ..services.flagging import open_flag_counts
 from ..services.locator import currently_out
 from ..services.realtime import hub
@@ -59,6 +59,31 @@ async def update_school(
     return school
 
 
+EMERGENCIES = {"LOCKDOWN", "FIRE"}
+
+
+async def _set_emergency(db: AsyncSession, school: School, kind: str, active: bool, user: User, request: Request) -> None:
+    """Lockdown and fire both put every kiosk of the school into sign-in-only emergency mode."""
+    if not active and user.role.value == "TEACHER":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only administrators can end an emergency")
+    if kind == "LOCKDOWN":
+        if active and not school.lockdown_active:
+            school.lockdown_active = True
+            school.lockdown_started_at = utcnow()
+        elif not active:
+            school.lockdown_active = False
+    else:
+        if active and not school.fire_active:
+            school.fire_active = True
+            school.fire_started_at = utcnow()
+        elif not active:
+            school.fire_active = False
+    await audit(db, f"{kind}_START" if active else f"{kind}_END", request=request, actor_user_id=user.id,
+                school_id=school.id)
+    await db.commit()
+    await hub.publish(school.id, {"type": "lockdown", "active": school.lockdown_active, "fire": school.fire_active})
+
+
 @router.post("/{school_id}/lockdown", response_model=SchoolOut)
 async def set_lockdown(
     school_id: uuid.UUID,
@@ -70,17 +95,23 @@ async def set_lockdown(
     """Any staff member can START a lockdown roll-call; only admins can END one."""
     ensure_same_school(user, school_id)
     school = await get_school_or_404(db, school_id)
-    if not active and user.role.value == "TEACHER":
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only administrators can end a lockdown")
-    if active and not school.lockdown_active:
-        school.lockdown_active = True
-        school.lockdown_started_at = utcnow()
-    elif not active:
-        school.lockdown_active = False
-    await audit(db, "LOCKDOWN_START" if active else "LOCKDOWN_END", request=request, actor_user_id=user.id,
-                school_id=school_id)
-    await db.commit()
-    await hub.publish(school_id, {"type": "lockdown", "active": school.lockdown_active})
+    await _set_emergency(db, school, "LOCKDOWN", active, user, request)
+    return school
+
+
+@router.post("/{school_id}/emergency", response_model=SchoolOut)
+async def set_emergency(
+    school_id: uuid.UUID,
+    kind: Literal["LOCKDOWN", "FIRE"],
+    active: bool,
+    request: Request,
+    user: User = Depends(require_staff),
+    db: AsyncSession = Depends(get_db),
+):
+    """Start or end a lockdown or fire emergency. While active, kiosks take sign-ins only."""
+    ensure_same_school(user, school_id)
+    school = await get_school_or_404(db, school_id)
+    await _set_emergency(db, school, kind, active, user, request)
     return school
 
 
@@ -196,17 +227,45 @@ async def update_classroom(
 
 @router.delete("/classrooms/{classroom_id}", status_code=204)
 async def delete_classroom(
-    classroom_id: uuid.UUID, request: Request, user: User = Depends(require_admin), db: AsyncSession = Depends(get_db)
+    classroom_id: uuid.UUID,
+    body: ClassroomDelete,
+    request: Request,
+    user: User = Depends(require_admin),
+    db: AsyncSession = Depends(get_db),
 ):
+    """Permanently deletes a room and everything linked to it.
+
+    Safety checks: the room number must be typed exactly, and the administrator must re-enter their password.
+    Kiosks in the room are unpaired (they factory-reset on their next heartbeat). The deletion itself is
+    recorded in the audit log, so the removal is traceable even though the room's history is gone.
+    """
     room = await db.get(Classroom, classroom_id)
     if room is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found")
     ensure_same_school(user, room.school_id)
-    has_events = (await db.execute(select(HallPassEvent.id).where(HallPassEvent.classroom_id == classroom_id).limit(1))).first()
-    if has_events:
-        raise HTTPException(status.HTTP_409_CONFLICT, "Classroom has audit history and cannot be deleted; rename it instead")
-    await audit(db, "DELETE_CLASSROOM", request=request, actor_user_id=user.id, school_id=room.school_id,
-                target=f"classroom:{room.id}")
+    if body.confirm_room_number != room.room_number:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Type the room number exactly to confirm")
+    if not verify_password(body.password, user.password_hash):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Password is incorrect")
+
+    event_ids = select(HallPassEvent.id).where(HallPassEvent.classroom_id == classroom_id)
+    flags_deleted = (await db.execute(
+        delete(StudentFlag).where(StudentFlag.related_event_id.in_(event_ids))
+    )).rowcount
+    events_deleted = (await db.execute(
+        delete(HallPassEvent).where(HallPassEvent.classroom_id == classroom_id)
+    )).rowcount
+    kiosks = (await db.execute(select(KioskDevice).where(KioskDevice.classroom_id == classroom_id))).scalars().all()
+    for k in kiosks:
+        k.classroom_id = None
+        k.api_token_hash = None
+        k.pairing_status = PairingStatus.unpaired
+    await audit(
+        db, "DELETE_CLASSROOM", request=request, actor_user_id=user.id, school_id=room.school_id,
+        target=f"classroom:{room.id}",
+        details={"room_number": room.room_number, "room_name": room.room_name, "events_deleted": events_deleted,
+                 "flags_deleted": flags_deleted, "kiosks_unpaired": len(kiosks)},
+    )
     await db.delete(room)
     await db.commit()
 

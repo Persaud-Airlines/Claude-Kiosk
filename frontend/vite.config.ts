@@ -3,6 +3,7 @@ import react from "@vitejs/plugin-react";
 
 export default defineConfig({
   plugins: [react()],
+  base: "/app/", // the staff portal lives under /app; the marketing site owns /
   server: {
     port: 5173,
     proxy: {

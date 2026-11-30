@@ -10,7 +10,7 @@ Lang g_lang = Lang::EN;
 const char *const T[(int)S::Count_][3] = {
     /* Subtitle */          {"Classroom Safety & Accountability Systems", "Systèmes de sécurité et de responsabilisation en classe", "Sistemas de seguridad y control en el aula"},
     /* Initializing */      {"Initializing…", "Initialisation…", "Iniciando…"},
-    /* WelcomeTitle */      {"Welcome to DE-TECH-TIVE TECHNOLOGIES Inc", "Bienvenue chez DE-TECH-TIVE TECHNOLOGIES Inc", "Bienvenido a DE-TECH-TIVE TECHNOLOGIES Inc"},
+    /* WelcomeTitle */      {"Welcome to EduSafe", "Bienvenue sur EduSafe", "Bienvenido a EduSafe"},
     /* WelcomeBody */       {"Let's set up this classroom kiosk. You will choose a language, connect to Wi-Fi, then pair the kiosk with your school using an 8-character code.",
                              "Configurons cette borne de classe. Choisissez une langue, connectez-vous au Wi-Fi, puis associez la borne à votre école avec un code de 8 caractères.",
                              "Configuremos este quiosco del aula. Elija un idioma, conéctese al Wi-Fi y vincule el quiosco con su escuela usando un código de 8 caracteres."},
@@ -91,6 +91,10 @@ const char *const T[(int)S::Count_][3] = {
     /* StartOverBody */     {"This clears this kiosk's language, Wi-Fi and pairing, then restarts setup.",
                              "Cela efface la langue, le Wi-Fi et l'association de cette borne, puis relance la configuration.",
                              "Esto borra el idioma, el Wi-Fi y la vinculación de este quiosco, y reinicia la configuración."},
+    /* Unavailable */       {"This kiosk is unavailable, please contact the manufacturer at detechtive.ca",
+                             "Cette borne est indisponible, veuillez contacter le fabricant à detechtive.ca",
+                             "Este quiosco no está disponible, comuníquese con el fabricante en detechtive.ca"},
+    /* FireBanner */        {"FIRE — SIGN IN HERE  \xE2\x80\xA2", "INCENDIE — INSCRIS-TOI  \xE2\x80\xA2", "INCENDIO — REGÍSTRATE  \xE2\x80\xA2"},
 };
 // clang-format on
 

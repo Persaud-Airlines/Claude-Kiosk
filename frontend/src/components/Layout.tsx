@@ -18,8 +18,20 @@ import {
   Users,
   X,
 } from "lucide-react";
+import type { School } from "../lib/api";
 import { useAuth, isAdminRole } from "../lib/auth";
 import { Logo } from "./ui";
+
+function graceMessage(school: School | null): string {
+  if (!school) return "";
+  const status = school.subscription_status.replace("_", " ");
+  if (!school.subscription_lapsed_at) return `Subscription ${status}. Update billing →`;
+  const restrictedAt = new Date(school.subscription_lapsed_at).getTime() + 7 * 86400000;
+  const days = Math.ceil((restrictedAt - Date.now()) / 86400000);
+  return days > 0
+    ? `Subscription ${status}: kiosks become unavailable in ${days} day${days === 1 ? "" : "s"} (lockdown and fire still work). Update billing →`
+    : `Subscription ${status}: kiosks are unavailable except for lockdown and fire emergencies. Update billing →`;
+}
 
 export default function Layout() {
   const { user, school, logout } = useAuth();
@@ -112,7 +124,7 @@ export default function Layout() {
           )}
           {billingBanner && (
             <NavLink to="/billing" className="block bg-amber-100 px-4 py-1.5 text-center text-xs font-semibold text-amber-900">
-              Subscription {school?.subscription_status.replace("_", " ")} — kiosks and emergency tools keep working. Update billing →
+              {graceMessage(school)}
             </NavLink>
           )}
           <div className="flex items-center gap-3 px-4 py-3 sm:px-6">

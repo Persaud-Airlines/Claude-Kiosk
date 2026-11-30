@@ -22,6 +22,7 @@ enum class S {
     DiagTitle, DiagIp, DiagRssi, DiagFw, DiagQueue, DiagHost, DiagUid, DiagCamera, Online, Offline,
     RePair, FactoryReset, EnterPin, PinWrong, PinOffline, DeviceRevoked,
     StartOver, StartOverTitle, StartOverBody,
+    Unavailable, FireBanner,
     Count_
 };
 

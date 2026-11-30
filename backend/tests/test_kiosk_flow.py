@@ -98,11 +98,14 @@ def test_non_image_rejected(client, school):
 def test_lockdown_cross_room_locator(client, school):
     """Student from homeroom 205 signs out, then ducks into Room 112 during a lockdown."""
     sid = school["id"]
-    r = client.post(f"/api/v1/schools/{sid}/lockdown?active=true", headers=school["teacher"])
-    assert r.status_code == 200 and r.json()["lockdown_active"] is True
-
     res = scan(client, school["k205"], first="Avery", last="Nguyen")
     assert confirm(client, school["k205"], res, "SIGN_OUT", "Library").status_code == 200
+
+    r = client.post(f"/api/v1/schools/{sid}/lockdown?active=true", headers=school["teacher"])
+    assert r.status_code == 200 and r.json()["lockdown_active"] is True
+    # During a lockdown kiosks take sign-ins only: sign-outs are refused.
+    assert client.get("/api/v1/kiosk/config", headers=kh(school["k205"])).json()["emergency"] == "LOCKDOWN"
+
     res = scan(client, school["k112"], first="Avery", last="Nguyen")
     r = confirm(client, school["k112"], res, "SIGN_IN")
     assert r.status_code == 200

@@ -62,7 +62,11 @@ class Settings(BaseSettings):
 
     # --- Flagging engine -------------------------------------------------------------
     flag_scan_interval_seconds: int = 60
-    data_retention_days: int = 400
+    data_retention_days: int = 90  # records without a school setting (and the default for new schools)
+    # Google sign-in (staff only). Create an OAuth "Web application" client in Google Cloud Console and add
+    # {PUBLIC_BASE_URL}/api/v1/auth/google/callback as an authorized redirect URI.
+    google_client_id: str | None = None
+    google_client_secret: str | None = None
 
     # --- Stripe ------------------------------------------------------------------------
     stripe_secret_key: str | None = None

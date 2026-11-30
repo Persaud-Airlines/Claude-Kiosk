@@ -17,6 +17,8 @@ struct KioskConfig {
     std::string posixTz;   // e.g. EST5EDT,M3.2.0,M11.1.0
     std::vector<std::string> destinations;
     bool lockdown = false;
+    std::string emergency = "NONE";  // NONE | LOCKDOWN | FIRE: emergencies take sign-ins only
+    bool restricted = false;         // subscription lapsed beyond the grace period
 };
 
 class SettingsStore {

@@ -136,18 +136,37 @@ def create_app() -> FastAPI:
     async def health():
         return {"status": "ok", "version": VERSION}
 
-    dist = Path(__file__).resolve().parent.parent / (s.serve_frontend_dist or "__none__")
-    if s.serve_frontend_dist and dist.is_dir() and (dist / "index.html").exists():
-        app.mount("/assets", StaticFiles(directory=dist / "assets"), name="assets")
+    # One domain, three parts: "/" is the public marketing site (site/), "/app" is the staff portal
+    # (frontend/dist, built with base /app/), and "/api" is the API used by the portal and the kiosks.
+    dist = (BACKEND_DIR / (s.serve_frontend_dist or "__none__")).resolve()
+    site = (BACKEND_DIR.parent / "site").resolve()
+    portal_built = bool(s.serve_frontend_dist) and (dist / "index.html").exists()
+    if portal_built and (dist / "assets").is_dir():
+        app.mount("/app/assets", StaticFiles(directory=dist / "assets"), name="portal-assets")
 
-        @app.get("/{full_path:path}", include_in_schema=False)
-        async def spa(full_path: str):
-            if full_path.startswith("api/"):
-                raise StarletteHTTPException(404)
-            candidate = (dist / full_path).resolve()
-            if full_path and candidate.is_file() and dist.resolve() in candidate.parents:
-                return FileResponse(candidate)
-            return FileResponse(dist / "index.html")
+    @app.get("/app", include_in_schema=False)
+    @app.get("/app/{full_path:path}", include_in_schema=False)
+    async def portal(full_path: str = ""):
+        if not portal_built:
+            raise StarletteHTTPException(404)
+        candidate = (dist / full_path).resolve()
+        if full_path and candidate.is_file() and dist in candidate.parents:
+            return FileResponse(candidate)
+        return FileResponse(dist / "index.html", headers={"Cache-Control": "no-cache"})
+
+    @app.get("/", include_in_schema=False)
+    async def marketing_home():
+        index = site / "index.html"
+        if not index.is_file():
+            raise StarletteHTTPException(404)
+        return FileResponse(index, headers={"Cache-Control": "public, max-age=300"})
+
+    @app.get("/{filename}", include_in_schema=False)
+    async def marketing_asset(filename: str):
+        candidate = (site / filename).resolve()
+        if candidate.is_file() and site in candidate.parents:
+            return FileResponse(candidate)
+        raise StarletteHTTPException(404)
 
     return app
 

@@ -140,3 +140,16 @@ async def revoke_kiosk(
                 target=f"device:{device.device_uid}")
     await db.commit()
     return device_out(device)
+
+
+@router.delete("/{device_id}", status_code=204)
+async def delete_kiosk(device_id: uuid.UUID, request: Request, user: User = Depends(require_admin), db: AsyncSession = Depends(get_db)):
+    """Removes the kiosk from the school entirely. A still-running kiosk factory-resets on its next heartbeat."""
+    device = await db.get(KioskDevice, device_id)
+    if device is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found")
+    ensure_same_school(user, device.school_id)
+    await audit(db, "DELETE_KIOSK", request=request, actor_user_id=user.id, school_id=device.school_id,
+                target=f"device:{device.device_uid}")
+    await db.delete(device)
+    await db.commit()

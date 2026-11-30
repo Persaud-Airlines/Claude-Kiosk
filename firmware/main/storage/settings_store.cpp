@@ -129,6 +129,10 @@ KioskConfig SettingsStore::config()
     uint8_t ld = 0;
     nvs_get_u8(handle_, "lockdown", &ld);
     c.lockdown = ld != 0;
+    c.emergency = getStr("emerg", "NONE");
+    uint8_t rs = 0;
+    nvs_get_u8(handle_, "restr", &rs);
+    c.restricted = rs != 0;
     return c;
 }
 
@@ -148,12 +152,17 @@ void SettingsStore::saveConfig(const KioskConfig &c)
         nvs_set_u8(handle_, "lockdown", c.lockdown ? 1 : 0);
         nvs_commit(handle_);
     }
+    if (old.emergency != c.emergency) setStr("emerg", c.emergency);
+    if (old.restricted != c.restricted) {
+        nvs_set_u8(handle_, "restr", c.restricted ? 1 : 0);
+        nvs_commit(handle_);
+    }
 }
 
 void SettingsStore::clearPairing()
 {
     Guard g(lock_);
-    for (const char *k : {"token", "school", "room", "roomname", "roomid", "dest", "lockdown"}) nvs_erase_key(handle_, k);
+    for (const char *k : {"token", "school", "room", "roomname", "roomid", "dest", "lockdown", "emerg", "restr"}) nvs_erase_key(handle_, k);
     nvs_commit(handle_);
 }
 

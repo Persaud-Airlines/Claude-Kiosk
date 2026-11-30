@@ -23,7 +23,7 @@ from ..core.security import (
     utcnow,
     verify_password,
 )
-from ..models import CardScanSession, Classroom, KioskDevice, PairingStatus, School, Student
+from ..models import CardScanSession, Classroom, EventType, KioskDevice, PairingStatus, School, Student
 from ..schemas import (
     HeartbeatRequest,
     KioskBatchIn,
@@ -36,6 +36,7 @@ from ..schemas import (
     PinVerifyRequest,
     ScanResponse,
 )
+from ..services.billing_policy import kiosks_restricted
 from ..services.events import EventRejected, broadcast_event, record_event
 from ..services.ocr import analyze_card_image
 from ..services.students import clean_person_name, find_student, fuzzy_roster_match
@@ -135,6 +136,10 @@ async def pair_status(
 
 
 # -------------------------------------------------------------------------- config / heartbeat
+def emergency_of(school: School) -> str:
+    return "LOCKDOWN" if school.lockdown_active else "FIRE" if school.fire_active else "NONE"
+
+
 async def _config_for(db: AsyncSession, device: KioskDevice) -> KioskConfig:
     school = await db.get(School, device.school_id)
     room = await db.get(Classroom, device.classroom_id)
@@ -148,6 +153,8 @@ async def _config_for(db: AsyncSession, device: KioskDevice) -> KioskConfig:
         posix_tz=posix_tz_for(school.timezone),
         destinations=school.kiosk_destinations_json,
         lockdown_active=school.lockdown_active,
+        emergency=emergency_of(school),
+        restricted=kiosks_restricted(school),
         server_time_utc=utcnow(),
     )
 
@@ -209,6 +216,9 @@ async def self_unpair(request: Request, device: KioskDevice = Depends(get_paired
 async def scan_card(request: Request, device: KioskDevice = Depends(get_paired_device), db: AsyncSession = Depends(get_db)):
     """Body: raw `image/jpeg` bytes (preferred for the ESP32) or multipart field `image`."""
     s = get_settings()
+    school = await db.get(School, device.school_id)
+    if kiosks_restricted(school) and emergency_of(school) == "NONE":
+        raise HTTPException(status.HTTP_423_LOCKED, "kiosk_unavailable")
     ctype = request.headers.get("content-type", "")
     declared = int(request.headers.get("content-length") or 0)
     if declared > s.max_upload_bytes:
@@ -281,6 +291,13 @@ async def scan_card(request: Request, device: KioskDevice = Depends(get_paired_d
 async def _submit(db: AsyncSession, device: KioskDevice, body: KioskEventIn) -> KioskEventResult:
     if body.device_uid and body.device_uid != device.device_uid:
         return KioskEventResult(accepted=False, error="device_uid mismatch")
+    school = await db.get(School, device.school_id)
+    emergency = emergency_of(school) != "NONE"
+    if kiosks_restricted(school) and not emergency:
+        return KioskEventResult(accepted=False, error="kiosk_unavailable")
+    if emergency and body.event_type != EventType.SIGN_IN:
+        # During a lockdown or fire, kiosks only record people coming in (roll call), never sign-outs.
+        return KioskEventResult(accepted=False, error="emergency_sign_in_only")
     if body.room_id and body.room_id != device.classroom_id:
         # A kiosk that was re-assigned while offline: record against its *current* room assignment is wrong,
         # so record against the room it was in when the event happened, if it belongs to the same school.
@@ -330,7 +347,8 @@ async def submit_event(
     """Never blocked by billing status: student safety first."""
     res = await _submit(db, device, body)
     if not res.accepted:
-        raise HTTPException(422, res.error or "rejected")
+        code = status.HTTP_423_LOCKED if res.error == "kiosk_unavailable" else 422
+        raise HTTPException(code, res.error or "rejected")
     return res
 
 

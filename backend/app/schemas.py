@@ -1,11 +1,10 @@
 """Pydantic request / response schemas."""
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import datetime
-
-import re
-from typing import Annotated
+from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 
@@ -46,7 +45,7 @@ class LoginRequest(BaseModel):
 
 
 class MfaVerifyRequest(BaseModel):
-    mfa_token: str
+    mfa_token: str | None = None  # omitted when the pending sign-in is held in a secure cookie (Google sign-in)
     code: str = Field(min_length=6, max_length=8)
 
 
@@ -115,6 +114,11 @@ class SchoolOut(ORM):
     flag_duration_minutes: int
     lockdown_active: bool
     lockdown_started_at: datetime | None
+    fire_active: bool
+    fire_started_at: datetime | None
+    record_retention_days: int
+    allowed_email_domains: list[str]
+    subscription_lapsed_at: datetime | None
     created_at: datetime
 
 
@@ -138,6 +142,21 @@ class SchoolSettingsUpdate(BaseModel):
     flag_threshold_weekly_count: int | None = Field(default=None, ge=0, le=200)
     flag_duration_minutes: int | None = Field(default=None, ge=1, le=240)
     kiosk_admin_pin: str | None = Field(default=None, pattern=r"^\d{4,8}$")
+    record_retention_days: Literal[90, 180] | None = None
+    allowed_email_domains: list[str] | None = Field(default=None, max_length=10)
+
+    @field_validator("allowed_email_domains")
+    @classmethod
+    def _domains(cls, v: list[str] | None):
+        if v is None:
+            return v
+        out = []
+        for d in v:
+            d = d.strip().lower().lstrip("@")
+            if not re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", d):
+                raise ValueError(f"Invalid email domain: {d!r}")
+            out.append(d)
+        return sorted(set(out))
 
     @field_validator("kiosk_destinations_json")
     @classmethod
@@ -156,6 +175,18 @@ class ClassroomCreate(BaseModel):
     room_number: str = Field(min_length=1, max_length=40)
     room_name: str | None = Field(default=None, max_length=200)
     assigned_teacher_id: uuid.UUID | None = None
+
+
+class ClassroomDelete(BaseModel):
+    """Deleting a room removes its sign-in history and unpairs its kiosks. Both checks are required."""
+    confirm_room_number: str = Field(min_length=1, max_length=40)
+    password: str = Field(min_length=1, max_length=256)
+
+
+class SchoolDelete(BaseModel):
+    """Deleting a school erases everything belonging to it. Both checks are required."""
+    confirm_school_name: str = Field(min_length=1, max_length=200)
+    password: str = Field(min_length=1, max_length=256)
 
 
 class ClassroomUpdate(BaseModel):
@@ -228,6 +259,8 @@ class KioskConfig(BaseModel):
     posix_tz: str
     destinations: list[str]
     lockdown_active: bool
+    emergency: str = "NONE"  # NONE | LOCKDOWN | FIRE: emergencies show sign-in only
+    restricted: bool = False  # subscription lapsed beyond the grace period: normal use disabled
     server_time_utc: datetime
     paired: bool = True
 

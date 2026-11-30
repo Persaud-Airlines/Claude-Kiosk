@@ -30,6 +30,11 @@ export interface School {
   flag_duration_minutes: number;
   lockdown_active: boolean;
   lockdown_started_at: string | null;
+  fire_active: boolean;
+  fire_started_at: string | null;
+  record_retention_days: number;
+  allowed_email_domains: string[];
+  subscription_lapsed_at: string | null;
   created_at: string;
 }
 

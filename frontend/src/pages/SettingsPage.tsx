@@ -7,7 +7,7 @@ import { useAuth } from "../lib/auth";
 export default function SettingsPage() {
   const { school, reloadSchool } = useAuth();
   const [zones, setZones] = useState<string[]>([]);
-  const [f, setF] = useState<null | { name: string; address: string; timezone: string; dest: string[]; day: number; week: number; minutes: number; pin: string }>(null);
+  const [f, setF] = useState<null | { name: string; address: string; timezone: string; dest: string[]; day: number; week: number; minutes: number; pin: string; retention: number; domains: string }>(null);
   const [newDest, setNewDest] = useState("");
   const [msg, setMsg] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -16,7 +16,7 @@ export default function SettingsPage() {
     api<string[]>("/api/v1/schools/timezones").then(setZones).catch(() => undefined);
   }, []);
   useEffect(() => {
-    if (school) setF({ name: school.name, address: school.address ?? "", timezone: school.timezone, dest: [...school.kiosk_destinations_json], day: school.flag_threshold_count, week: school.flag_threshold_weekly_count, minutes: school.flag_duration_minutes, pin: "" });
+    if (school) setF({ name: school.name, address: school.address ?? "", timezone: school.timezone, dest: [...school.kiosk_destinations_json], day: school.flag_threshold_count, week: school.flag_threshold_weekly_count, minutes: school.flag_duration_minutes, pin: "", retention: school.record_retention_days, domains: (school.allowed_email_domains ?? []).join(", ") });
   }, [school]);
   if (!f || !school) return <Spinner />;
 
@@ -34,7 +34,7 @@ export default function SettingsPage() {
     try {
       await api(`/api/v1/schools/${school.id}`, {
         method: "PATCH",
-        json: { name: f.name, address: f.address || null, timezone: f.timezone, kiosk_destinations_json: f.dest, flag_threshold_count: f.day, flag_threshold_weekly_count: f.week, flag_duration_minutes: f.minutes, ...(f.pin ? { kiosk_admin_pin: f.pin } : {}) },
+        json: { name: f.name, address: f.address || null, timezone: f.timezone, kiosk_destinations_json: f.dest, flag_threshold_count: f.day, flag_threshold_weekly_count: f.week, flag_duration_minutes: f.minutes, record_retention_days: f.retention, allowed_email_domains: f.domains.split(",").map((d) => d.trim()).filter(Boolean), ...(f.pin ? { kiosk_admin_pin: f.pin } : {}) },
       });
       await reloadSchool();
       setMsg("Saved. Kiosks pick up changes on their next heartbeat (≤ 30 s).");
@@ -82,6 +82,22 @@ export default function SettingsPage() {
         <div><label className="label">Max minutes out</label><input type="number" min={1} max={240} className="input" value={f.minutes} onChange={(e) => setF({ ...f, minutes: +e.target.value })} /></div>
         <p className="text-xs text-slate-500 sm:col-span-3">A flag is raised when a student exceeds a limit. Set a count to 0 to disable it.</p>
       </section>
+      <section className="card grid gap-4 p-5 sm:grid-cols-2">
+        <h2 className="font-bold sm:col-span-2">Records and Google sign-in</h2>
+        <div>
+          <label className="label">Keep sign-in records for</label>
+          <select className="input" value={f.retention} onChange={(e) => setF({ ...f, retention: +e.target.value })}>
+            <option value={90}>90 days</option>
+            <option value={180}>180 days</option>
+          </select>
+        </div>
+        <div>
+          <label className="label">Google sign-in email domains</label>
+          <input className="input" value={f.domains} onChange={(e) => setF({ ...f, domains: e.target.value })} placeholder="lakeview.edu.ca" />
+        </div>
+        <p className="text-xs text-slate-500 sm:col-span-2">Records older than this are erased automatically. Staff can sign in with Google only when their account was added here first and uses one of these domains.</p>
+      </section>
+
       <section className="card p-5">
         <h2 className="font-bold">Kiosk room-admin PIN</h2>
         <p className="mb-3 text-sm text-slate-500">Required to open a kiosk's hidden diagnostics menu (5-second hold on the clock) and to factory-reset it.</p>
