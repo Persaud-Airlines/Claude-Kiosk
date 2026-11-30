@@ -1,6 +1,9 @@
 #pragma once
 #include "lvgl.h"
 
+#ifdef __cplusplus
+extern "C" {  // the font objects are compiled as C; MSVC mangles C++ variable names otherwise
+#endif
 LV_FONT_DECLARE(dt_font_16);
 LV_FONT_DECLARE(dt_font_20);
 LV_FONT_DECLARE(dt_font_24);
@@ -11,6 +14,9 @@ LV_FONT_DECLARE(dt_font_code_64);
 LV_FONT_DECLARE(dt_icons_32);
 LV_FONT_DECLARE(dt_icons_56);
 LV_FONT_DECLARE(dt_icons_120);
+#ifdef __cplusplus
+}
+#endif
 
 namespace dt::theme {
 // High-contrast palette (WCAG AA against the label colours used on each)
