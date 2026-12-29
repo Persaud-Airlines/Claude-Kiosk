@@ -247,3 +247,14 @@ def test_a_lost_encryption_key_refuses_codes_instead_of_crashing():
     from app.core.security import verify_totp
 
     assert verify_totp("[unreadable: encryption key mismatch]", "123456") is False
+
+
+def test_demo_accounts_are_never_created_on_a_live_server(tmp_path):
+    """Their passwords are printed in the repository."""
+    from cryptography.fernet import Fernet
+
+    env = _sqlite_env(tmp_path / "demo.db")
+    live = {"ENVIRONMENT": "production", "SECURE_COOKIES": "true", "JWT_SECRET": "x" * 64, "FIELD_ENCRYPTION_KEY": Fernet.generate_key().decode()}
+    r = tool("seed_demo.py", **env, **live)
+    assert r.returncode != 0 and "live server" in r.stderr and not (tmp_path / "demo.db").exists(), r.stderr
+    assert tool("seed_demo.py", **env).returncode == 0

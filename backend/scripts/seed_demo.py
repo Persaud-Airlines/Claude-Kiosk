@@ -2,7 +2,7 @@
 """Seed a demo school (principal, teacher, rooms, roster) for local evaluation.
 
   cd backend && python scripts/seed_demo.py
-Prints the demo credentials. Safe to re-run (skips if the demo school exists).
+Prints the demo credentials. Safe to re-run (skips if the demo school exists). Refuses to run on a live server.
 """
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from sqlalchemy import select  # noqa: E402
 
+from app.core.config import get_settings  # noqa: E402
 from app.core.database import get_sessionmaker  # noqa: E402
 from app.core.security import hash_password  # noqa: E402
 from app.main import run_migrations  # noqa: E402
@@ -29,6 +30,8 @@ ROSTER = [
 
 
 async def main() -> None:
+    if get_settings().is_production:
+        sys.exit("This is a live server. Everyone can read the passwords of the demo accounts in this file, so they are not created here.")
     await asyncio.to_thread(run_migrations)
     async with get_sessionmaker()() as db:
         if (await db.execute(select(School).where(School.name == "Lakeview Secondary School"))).scalar_one_or_none():
