@@ -192,3 +192,77 @@ jobs:
       - name: Server log
         if: always()
         run: Get-ChildItem backend\logs -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "== $($_.Name)"; Get-Content $_.FullName -Tail 40 }
+
+  # What an existing PC goes through: the first Windows release, in use, then the update to this version.
+  windows-update:
+    runs-on: windows-2022
+    defaults: { run: { shell: powershell } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: actions/setup-node@v4
+        with: { node-version: "20" }
+      - name: Install the first Windows release
+        run: |
+          $ErrorActionPreference = "Stop"
+          git clone --quiet . C:\DeTechtive
+          Set-Location C:\DeTechtive
+          git checkout --quiet d0ff6a0
+          powershell -ExecutionPolicy Bypass -File deploy\windows\install.ps1 -PublicUrl https://edusafe-ci.example.com
+          if (git status --porcelain --untracked-files=no) { throw "The installer changed files of the program: git pull would refuse to update." }
+      - name: Use it
+        run: |
+          $ErrorActionPreference = "Stop"
+          $api = "http://127.0.0.1:8000/api/v1"
+          function Post($path, $body, $headers = @{}) { Invoke-RestMethod "$api$path" -Method Post -Headers $headers -ContentType "application/json" -Body ($body | ConvertTo-Json) }
+          $file = Get-Content C:\DeTechtive\backend\data\INITIAL_ADMIN_PASSWORD.txt
+          $email = ($file | Select-String "^email: (.+)").Matches[0].Groups[1].Value
+          $pw = ($file | Select-String "^password: (.+)").Matches[0].Groups[1].Value
+          $root = @{ Authorization = "Bearer $((Post '/auth/login' @{ email = $email; password = $pw }).access_token)" }
+          Post "/admin/schools" @{ name = "First School"; principal_email = "principal@example.com"; principal_name = "Pat Principal"; principal_password = "Principal-Pass-123!" } $root | Out-Null
+          $principal = @{ Authorization = "Bearer $((Post '/auth/login' @{ email = 'principal@example.com'; password = 'Principal-Pass-123!' }).access_token)" }
+          $init = Post "/kiosk/pair/init" @{ device_uid = "CI-KIOSK-0001"; firmware_version = "1.0.0" }
+          Post "/kiosks/claim" @{ pairing_code = $init.pairing_code; new_room_number = "204" } $principal | Out-Null
+          $token = (Invoke-RestMethod "$api/kiosk/pair/status/CI-KIOSK-0001" -Headers @{ "X-Pairing-Secret" = $init.pairing_secret }).device_api_token
+          $kiosk = @{ "X-Device-Token" = $token; "X-Device-UID" = "CI-KIOSK-0001" }
+          $event = Post "/kiosk/events" @{ event_type = "SIGN_OUT"; destination = "Library"; first_name = "Jordan"; last_name = "Taylor"; entry_method = "MANUAL" } $kiosk
+          if (-not $event.accepted) { throw "the old version did not accept a sign-out" }
+          @{ email = $email; password = $pw; token = $token } | ConvertTo-Json | Out-File $env:RUNNER_TEMP\state.json
+      - name: Update to this version
+        run: |
+          Set-Location C:\DeTechtive
+          git checkout --quiet ${{ github.sha }}
+          powershell -ExecutionPolicy Bypass -File deploy\windows\install.ps1
+          if ($LASTEXITCODE -ne 0) { throw "the update failed" }
+      - name: Everything is still there and works
+        run: |
+          $ErrorActionPreference = "Stop"
+          $s = Get-Content $env:RUNNER_TEMP\state.json | ConvertFrom-Json
+          $api = "http://127.0.0.1:8000/api/v1"
+          function Login($email, $password) {
+            $r = Invoke-RestMethod "$api/auth/login" -Method Post -ContentType "application/json" -Body (@{ email = $email; password = $password } | ConvertTo-Json)
+            return @{ Authorization = "Bearer $($r.access_token)" }
+          }
+          function Check($ok, $what) { if (-not $ok) { throw "FAILED: $what" }; Write-Host "PASS $what" }
+          $new = (Select-String -Path C:\DeTechtive\backend\app\main.py -Pattern '^VERSION = "(.+)"').Matches[0].Groups[1].Value
+          Check ((Invoke-RestMethod "http://127.0.0.1:8000/api/health").version -eq $new) "version $new is running"
+          $kiosk = @{ "X-Device-Token" = $s.token; "X-Device-UID" = "CI-KIOSK-0001" }
+          $cfg = Invoke-RestMethod "$api/kiosk/config" -Headers $kiosk
+          Check ($cfg.room_number -eq "204" -and -not $cfg.restricted) "the kiosk is still paired and not locked"
+          $principal = Login "principal@example.com" "Principal-Pass-123!"
+          $school = Invoke-RestMethod "$api/schools/current" -Headers $principal
+          Check ($school.billing.state -eq "GRACE" -and $school.billing.days_left -eq 7) "the school has seven full days to pay"
+          $events = Invoke-RestMethod "$api/schools/$($school.id)/events" -Headers $principal
+          Check (@($events | Where-Object { $_.scanned_last_name -eq "Taylor" }).Count -eq 1) "earlier sign-outs are still there"
+          $orgs = Invoke-RestMethod "$api/organizations" -Headers (Login $s.email $s.password)
+          Check (@($orgs | Where-Object { $_.name -eq "First School" }).Count -eq 1) "the operator signs in with the old password and sees the school as an organization"
+          Check (Get-ChildItem C:\DeTechtive\backend\backups\*.db.gz) "a backup was made before the update"
+          foreach ($path in "backend\data\INITIAL_ADMIN_PASSWORD.txt", "backend\data\detechtive.db", "backend\.env") {
+            $acl = (icacls (Join-Path C:\DeTechtive $path)) -join "`n"
+            Check ($acl -notmatch "Everyone|Authenticated Users|BUILTIN\\Users") "$path is closed to other users of the PC"
+          }
+      - name: Server log
+        if: always()
+        run: Get-ChildItem C:\DeTechtive\backend\logs -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "== $($_.Name)"; Get-Content $_.FullName -Tail 40 }
