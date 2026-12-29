@@ -578,6 +578,9 @@ class Money(BaseModel):
     amount_cents: int
 
 
+Plan = Literal["month", "year"]
+
+
 class BillingState(BaseModel):
     """Whether a location is covered, in words the portal can show directly."""
     state: Literal["ACTIVE", "TRIAL", "GRACE", "RESTRICTED"]
@@ -587,6 +590,7 @@ class BillingState(BaseModel):
     cancels_at_period_end: bool
     restricted_on: datetime | None
     days_left: int
+    plan: Plan | None = None  # of a Stripe subscription; None for payments recorded by hand
     monthly: Money
 
 
@@ -748,8 +752,12 @@ class ManualPaymentCreate(BaseModel):
         return v
 
 
-class CheckoutRequest(BaseModel):
+class PortalRequest(BaseModel):
     school_id: uuid.UUID | None = None
+
+
+class CheckoutRequest(PortalRequest):
+    plan: Plan = "month"
 
 
 class UrlResponse(BaseModel):

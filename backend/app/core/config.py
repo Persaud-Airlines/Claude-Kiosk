@@ -74,9 +74,14 @@ class Settings(BaseSettings):
     # --- Stripe ------------------------------------------------------------------------
     stripe_secret_key: str | None = None
     stripe_webhook_secret: str | None = None
-    stripe_price_id_school_monthly: str | None = None
-    school_monthly_price_cents: int = 1999
-    billing_currency: str = "usd"  # used when no STRIPE_PRICE_ID_SCHOOL_MONTHLY is set, and for manual payments
+    # One subscription per school, paid by the month or by the year. These names are new on purpose: the .env of existing
+    # servers still contains the first price as SCHOOL_MONTHLY_PRICE_CENTS=1999, which must not count any more.
+    school_price_month_cents: int = 4999
+    school_price_year_cents: int = 49900
+    stripe_price_month: str | None = None  # these three are filled in by scripts/stripe_setup.py
+    stripe_price_year: str | None = None
+    stripe_portal_configuration: str | None = None  # Stripe's customer page: cards, invoices, switching plans, cancelling
+    billing_currency: str = "cad"  # cad | usd
     business_timezone: str = "America/Toronto"  # month boundaries in the payment totals
 
     # --- Bootstrap supersudo (created on first start if no users exist) ------------

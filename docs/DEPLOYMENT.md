@@ -73,17 +73,22 @@ See [GUIDE.md](GUIDE.md): adding organizations, locations and kiosks, payments, 
 * Flash them with the `kiosk` build ([FIRMWARE.md](FIRMWARE.md)). The `kiosk-mock-camera` build always shows the sample card.
 
 ## 9. Card payments (Stripe)
-1. In Stripe, open **Developers > API keys** and copy the secret key. Start with a test key (`sk_test_…`) if you want to try it without real money.
+Stripe takes the payments. This server follows along: new subscriptions, payments, failed cards, refunds and cancellations appear by themselves within seconds.
+
+1. In Stripe, open **Developers > API keys** and choose **Create secret key**. Name it `EduSafe` and copy it (`sk_live_…`). Stripe shows it only once. Never send it to anyone, and never paste it into a chat.
 2. On the server PC, in an Administrator PowerShell:
    ```powershell
-   cd C:\DeTechtive\backend
-   .\.venv\Scripts\python scripts\stripe_setup.py
-   powershell -ExecutionPolicy Bypass -File ..\deploy\windows\restart.ps1
+   cd C:\DeTechtive
+   powershell -ExecutionPolicy Bypass -File deploy\windows\connect-stripe.ps1
    ```
-   It asks for the key and the currency, shows what it will do, and then creates the monthly price, the webhook with the right notifications and the customer page, and writes `backend\.env`. Running it again creates nothing twice.
-3. The warning "Card payments are off" disappears from your overview. Subscribe a test location to see a payment arrive.
+   Paste the key when it asks. The script finds or creates the prices ($49.99 CAD a month, $499 CAD a year), the customer page and the webhook, saves the settings on this PC, restarts the server and checks the connection. You should see **Everything is connected**. Running it again creates nothing twice.
 
-To switch from test to live, remove the `STRIPE_…` values from `backend\.env` and run the script again with the live key.
+Check the connection at any time with `connect-stripe.ps1 -Check`.
+
+* **Try it without real money first:** create the key in a Stripe *sandbox* (`sk_test_…`) and pay with card number `4242 4242 4242 4242`. To go live, remove the `STRIPE_…` values from `backend\.env` and run the script with the live key.
+* **Other prices:** set `SCHOOL_PRICE_MONTH_CENTS` and `SCHOOL_PRICE_YEAR_CENTS` in `backend\.env`, run the script again, and change the prices in `site\index.html`. New subscriptions pay the new price. Existing ones keep theirs.
+* **Tax:** nothing is added to the prices. If you have to charge HST, register it in Stripe Tax first and have automatic tax switched on in the program.
+* **Start subscriptions in EduSafe**, with **Subscribe** or a payment link, not by hand in Stripe. Otherwise EduSafe cannot know which school they are for.
 
 Without Stripe you can still record payments yourself, so schools keep working.
 
@@ -157,6 +162,6 @@ Everything is served from `https://edu.detechtive.ca`:
 
 ## 15. Records, grace period and emergencies
 * **Records** (sign-ins, flags, commands, audit entries) are erased after 90 days, or 180 days if the school chooses. Set this in School Settings.
-* **Unpaid schools:** kiosks become unavailable 7 days after a subscription or a recorded payment ends. When you update from a version without this rule, every unpaid school gets its 7 days from the moment of the update. Lockdown and fire emergencies keep working in every state, so a school never loses its emergency sign-in because of billing. A new school also gets 7 days to subscribe.
+* **Unpaid schools:** kiosks become unavailable 7 days after a payment fails or a recorded payment runs out. After a cancellation they stop when the paid time is over, without extra days. When you update from a version without this rule, every unpaid school gets its 7 days from the moment of the update. Lockdown and fire emergencies keep working in every state, so a school never loses its emergency sign-in because of billing. A new school also gets 7 days to subscribe.
 * **Emergencies:** lockdown and fire put every kiosk in the school into sign-in-only mode. Start and end them on the Emergency Locator page.
 * **Deleting** a classroom, a school or an organization is permanent. You must type the name exactly and re-enter your password. The deletion is recorded in the audit log.

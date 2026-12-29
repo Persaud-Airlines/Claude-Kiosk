@@ -31,7 +31,7 @@ def hook(client, etype, obj, event_id=None):
     return r.json()
 
 
-def invoice(school_id=None, *, status="paid", sub="sub_x", customer="cus_x", amount=1999, legacy=False, **extra):
+def invoice(school_id=None, *, status="paid", sub="sub_x", customer="cus_x", amount=4999, legacy=False, **extra):
     """An invoice as Stripe sends it today, or (legacy) the way API versions before 2025 did."""
     iid = extra.pop("id", f"in_{uuid.uuid4().hex[:16]}")
     paid = amount if status == "paid" else 0
@@ -48,7 +48,7 @@ def invoice(school_id=None, *, status="paid", sub="sub_x", customer="cus_x", amo
     return inv
 
 
-def subscription(school_id, *, sid="sub_x", status="active", customer="cus_x", amount=1999, **extra):
+def subscription(school_id, *, sid="sub_x", status="active", customer="cus_x", amount=4999, **extra):
     return {"id": sid, "object": "subscription", "status": status, "customer": customer, "currency": "cad", "created": NOW,
             "metadata": {"school_id": school_id} if school_id else {}, "cancel_at_period_end": False,
             "items": {"data": [{"current_period_end": NOW + MONTH, "quantity": 1,
@@ -64,7 +64,7 @@ def status_of(client, headers, school):
 
 
 def manual(client, headers, school_ids, **over):
-    body = {"school_ids": school_ids, "amount_cents": 23988, "currency": "CAD", "method": "CHEQUE", "reference": "CHQ-1001",
+    body = {"school_ids": school_ids, "amount_cents": 49900, "currency": "CAD", "method": "CHEQUE", "reference": "CHQ-1001",
             "received_on": date.today().isoformat(), "covers_from": date.today().isoformat(),
             "covers_until": (date.today() + timedelta(days=364)).isoformat(), **over}
     return client.post("/api/v1/payments/manual", headers=headers, json=body)
@@ -75,7 +75,7 @@ def stripe_on(monkeypatch):
     """Stripe is configured; every API call is answered from this fake account and recorded."""
     class Fake:
         def __init__(self):
-            self.calls, self.subs, self.invoices, self.refunds, self.fail = [], {}, {}, [], set()
+            self.calls, self.subs, self.invoices, self.refunds, self.fail, self.prices = [], {}, {}, [], set(), {}
 
         def patch(self, name, fn):
             async def call(*a):
@@ -89,7 +89,8 @@ def stripe_on(monkeypatch):
     monkeypatch.setattr(get_settings(), "stripe_secret_key", "sk_test_fake")
     f.patch("create_customer", lambda name, email, meta, key: {"id": "cus_" + uuid.uuid4().hex[:10]})
     f.patch("create_checkout", lambda params: {"url": "https://checkout.stripe.com/x"})
-    f.patch("create_portal", lambda customer, back: {"url": "https://billing.stripe.com/x"})
+    f.patch("create_portal", lambda customer, back, configuration: {"url": "https://billing.stripe.com/x"})
+    f.patch("get_price", lambda pid: f.prices[pid])
     f.patch("get_subscription", lambda sid: f.subs[sid])
     f.patch("get_invoice", lambda iid: f.invoices[iid])
     f.patch("cancel_subscription", lambda sid: None)
@@ -109,7 +110,7 @@ def test_paid_invoice_is_recorded_for_its_location(client, school, super_headers
     rows = payments(client, super_headers, school_id=school["id"])
     assert len(rows) == 1
     p = rows[0]
-    assert (p["status"], p["amount_paid_cents"], p["currency"], p["source"]) == ("PAID", 1999, "cad", "STRIPE")
+    assert (p["status"], p["amount_paid_cents"], p["currency"], p["source"]) == ("PAID", 4999, "cad", "STRIPE")
     assert (p["school_name"], p["organization_name"]) == (school["name"], f"District Board {school['n']}")
     assert p["reference"] == inv["number"] and p["invoice_url"].startswith("https://") and p["period_end"]
     assert status_of(client, super_headers, school)["state"] == "ACTIVE"
@@ -139,11 +140,11 @@ def test_refunds_are_taken_off(client, school, super_headers):
     inv = invoice(school["id"])
     hook(client, "invoice.paid", inv)
     summary = lambda: client.get(f"/api/v1/payments/summary?organization_id={school['org_id']}", headers=super_headers).json()  # noqa: E731
-    assert summary()["received_this_month"] == [{"currency": "cad", "amount_cents": 1999}]
+    assert summary()["received_this_month"] == [{"currency": "cad", "amount_cents": 4999}]
     hook(client, "charge.refunded", {"id": "ch_1", "payment_intent": f"pi_{inv['id']}", "amount_refunded": 500})
     p = payments(client, super_headers, school_id=school["id"])[0]
     assert (p["status"], p["amount_refunded_cents"]) == ("PARTIALLY_REFUNDED", 500)
-    hook(client, "charge.refunded", {"id": "ch_1", "payment_intent": f"pi_{inv['id']}", "amount_refunded": 1999})
+    hook(client, "charge.refunded", {"id": "ch_1", "payment_intent": f"pi_{inv['id']}", "amount_refunded": 4999})
     hook(client, "invoice.updated", inv)  # a later copy of the invoice does not hide the refund
     assert payments(client, super_headers, school_id=school["id"])[0]["status"] == "REFUNDED"
     assert summary()["received_this_month"] == [{"currency": "cad", "amount_cents": 0}]
@@ -151,7 +152,7 @@ def test_refunds_are_taken_off(client, school, super_headers):
 
 def test_invoice_paid_outside_stripe_counts_in_full(client, school, super_headers):
     hook(client, "invoice.paid", {**invoice(school["id"]), "amount_paid": 0})
-    assert payments(client, super_headers, school_id=school["id"])[0]["amount_paid_cents"] == 1999
+    assert payments(client, super_headers, school_id=school["id"])[0]["amount_paid_cents"] == 4999
 
 
 def test_unrelated_stripe_customers_are_ignored(client, super_headers):
@@ -216,7 +217,7 @@ def test_sync_repairs_missed_notifications(client, school, super_headers, org_ad
                       "sub_b": subscription(school["id"], sid="sub_b", customer=cus, amount=2500)}
     a, b = invoice(school["id"], sub="sub_a", customer=cus), invoice(school["id"], sub="sub_b", customer=cus, amount=2500)
     stripe_on.invoices = {a["id"]: a, b["id"]: b}
-    stripe_on.refunds = [{"id": "re_1", "status": "succeeded", "amount": 1999, "payment_intent": f"pi_{a['id']}"},
+    stripe_on.refunds = [{"id": "re_1", "status": "succeeded", "amount": 4999, "payment_intent": f"pi_{a['id']}"},
                          {"id": "re_2", "status": "failed", "amount": 2500, "payment_intent": f"pi_{b['id']}"}]
     for _ in range(2):  # running it again changes nothing
         r = client.post("/api/v1/payments/sync", headers=super_headers)
@@ -242,7 +243,7 @@ def test_a_cheque_keeps_a_school_running_without_stripe(client, school, super_he
     assert r.status_code == 201, r.text
     assert manual_event(client, school["k205"], "SIGN_IN").status_code == 200
     st = status_of(client, org_admin, school)
-    assert (st["state"], st["paid_by"]) == ("ACTIVE", "manual") and st["monthly"]["amount_cents"] in range(1990, 2015)
+    assert (st["state"], st["paid_by"]) == ("ACTIVE", "manual") and st["monthly"]["amount_cents"] in range(4150, 4175)
     # A returned cheque: voiding it takes the coverage away again but keeps the entry.
     pid = r.json()[0]["id"]
     assert client.post(f"/api/v1/payments/{pid}/void", headers=org_admin).status_code == 403
@@ -309,7 +310,7 @@ def test_csv_export_cannot_run_formulas(client, school, super_headers):
     manual(client, super_headers, [school["id"]], reference='=HYPERLINK("http://evil.test")')
     r = client.get(f"/api/v1/payments/export.csv?school_id={school['id']}", headers=super_headers)
     rows = list(csv.DictReader(io.StringIO(r.text.lstrip("\ufeff"))))
-    assert rows[0]["Reference"].startswith("'=") and rows[0]["Due"] == "239.88" and rows[0]["Currency"] == "CAD"
+    assert rows[0]["Reference"].startswith("'=") and rows[0]["Due"] == "499.00" and rows[0]["Currency"] == "CAD"
     assert "attachment" in r.headers["content-disposition"]
 
 
@@ -394,3 +395,159 @@ def test_days_left_are_counted_the_way_people_do():
     after = lambda **kw: coverage(s, end + timedelta(**kw))  # noqa: E731
     assert [after(seconds=0).days_left, after(microseconds=1).days_left, after(days=1).days_left, after(days=6, hours=23).days_left] == [7, 7, 6, 1]
     assert (after(days=7).state, after(days=7).days_left) == ("RESTRICTED", 0)
+
+
+# ----------------------------------------------------------------------------------------------- cancelling
+def cancelled(sub, *, ended, reason="cancellation_requested"):
+    return {**sub, "status": "canceled", "ended_at": ended, "canceled_at": ended, "cancellation_details": {"reason": reason}}
+
+
+def kiosks_off(client, school):
+    return client.get("/api/v1/kiosk/config", headers=kh(school["k205"])).json()["restricted"]
+
+
+def test_cancelling_in_stripe_switches_the_kiosks_off(client, school, super_headers):
+    sub = subscription(school["id"], sid=f"sub_c{school['n']}")
+    hook(client, "customer.subscription.created", sub)
+    # Cancelled on Stripe's page: paid until the end of the period, so nothing changes yet.
+    hook(client, "customer.subscription.updated", {**sub, "cancel_at_period_end": True})
+    st = status_of(client, super_headers, school)
+    assert (st["state"], st["cancels_at_period_end"]) == ("ACTIVE", True) and kiosks_off(client, school) is False
+    # The paid time is over. No extra 7 days: those are for late payments.
+    end = cancelled(sub, ended=NOW - 60)
+    hook(client, "customer.subscription.deleted", end)
+    st = status_of(client, super_headers, school)
+    assert (st["state"], st["days_left"], st["subscription_status"]) == ("RESTRICTED", 0, "canceled")
+    assert datetime.fromisoformat(st["restricted_on"]).timestamp() == NOW - 60
+    assert kiosks_off(client, school) and manual_event(client, school["k205"], "SIGN_IN").status_code == 423
+    hook(client, "customer.subscription.updated", end)  # the regular check with Stripe sees it again: same date
+    assert status_of(client, super_headers, school)["restricted_on"] == st["restricted_on"]
+    # Emergencies still work, and a new subscription switches everything back on.
+    client.post(f"/api/v1/schools/{school['id']}/emergency?kind=LOCKDOWN&active=true", headers=school["teacher"])
+    assert manual_event(client, school["k205"], "SIGN_IN").status_code == 200
+    client.post(f"/api/v1/schools/{school['id']}/emergency?kind=LOCKDOWN&active=false", headers=school["principal"])
+    hook(client, "customer.subscription.created", subscription(school["id"], sid=f"sub_d{school['n']}"))
+    assert status_of(client, super_headers, school)["state"] == "ACTIVE" and kiosks_off(client, school) is False
+
+
+def test_late_payments_keep_their_seven_days(client, school, super_headers):
+    """Stripe gives up after several failed attempts and ends the subscription itself. That is not a cancellation."""
+    sub = subscription(school["id"], sid=f"sub_l{school['n']}")
+    hook(client, "customer.subscription.created", sub)
+    hook(client, "customer.subscription.updated", {**sub, "status": "past_due"})
+    hook(client, "customer.subscription.deleted", cancelled(sub, ended=NOW, reason="payment_failed"))
+    st = status_of(client, super_headers, school)
+    assert (st["state"], st["days_left"]) == ("GRACE", 7) and kiosks_off(client, school) is False
+
+
+def test_a_cheque_after_a_cancellation_has_its_own_grace(client, school, super_headers):
+    sub = subscription(school["id"], sid=f"sub_q{school['n']}")
+    hook(client, "customer.subscription.created", sub)
+    hook(client, "customer.subscription.deleted", cancelled(sub, ended=NOW - 60 * 86400))
+    today = date.today()
+    r = manual(client, super_headers, [school["id"]], covers_from=(today - timedelta(days=40)).isoformat(), covers_until=(today - timedelta(days=2)).isoformat())
+    assert r.status_code == 201
+    st = status_of(client, super_headers, school)
+    assert st["state"] == "GRACE" and st["days_left"] in (5, 6), "the cheque ran out two days ago"
+
+
+# ------------------------------------------------------------------------------------------- monthly and yearly plan
+def checkout(client, headers, school, stripe_on, **body):
+    r = client.post("/api/v1/billing/create-checkout-session", headers=headers, json={"school_id": school["id"], **body})
+    assert r.status_code == 200, r.text
+    return next(params for name, *params in reversed(stripe_on.calls) if name == "create_checkout")[0]["line_items"][0]
+
+
+def test_a_school_pays_by_the_month_or_by_the_year(client, school, super_headers, stripe_on):
+    prices = status_of(client, super_headers, school)["prices"]
+    assert (prices["month_cents"], prices["year_cents"]) == (4999, 49900)
+    for body, cents, interval in (({}, 4999, "month"), ({"plan": "month"}, 4999, "month"), ({"plan": "year"}, 49900, "year")):
+        item = checkout(client, super_headers, school, stripe_on, **body)["price_data"]
+        assert (item["unit_amount"], item["recurring"]) == (cents, {"interval": interval})
+    r = client.post("/api/v1/billing/create-checkout-session", headers=super_headers, json={"school_id": school["id"], "plan": "week"})
+    assert r.status_code == 422
+
+
+def test_nobody_is_charged_another_price_than_the_portal_shows(client, school, super_headers, stripe_on, monkeypatch):
+    s = get_settings()
+    monkeypatch.setattr(s, "stripe_price_year", "price_year")
+    right = {"active": True, "unit_amount": 49900, "currency": s.billing_currency, "recurring": {"interval": "year"}}
+    stripe_on.prices["price_year"] = right
+    assert checkout(client, super_headers, school, stripe_on, plan="year")["price"] == "price_year"
+    for wrong in ({"unit_amount": 19900}, {"currency": "eur"}, {"active": False}, {"recurring": {"interval": "month"}}):
+        stripe_on.prices["price_year"] = {**right, **wrong}
+        assert checkout(client, super_headers, school, stripe_on, plan="year")["price_data"]["unit_amount"] == 49900, wrong
+
+    async def gone(_pid):
+        raise stripe_gateway.stripe.InvalidRequestError("No such price", "price")
+    monkeypatch.setattr(stripe_gateway, "get_price", gone)
+    assert checkout(client, super_headers, school, stripe_on, plan="year")["price_data"]["unit_amount"] == 49900
+
+
+def test_a_yearly_subscription(client, school, super_headers):
+    sub = subscription(school["id"], sid=f"sub_y{school['n']}", amount=49900)
+    item = sub["items"]["data"][0]
+    item["price"]["recurring"] = {"interval": "year", "interval_count": 1}
+    item["current_period_end"] = NOW + 365 * 86400
+    hook(client, "customer.subscription.created", sub)
+    st = status_of(client, super_headers, school)
+    assert (st["state"], st["plan"]) == ("ACTIVE", "year")
+    assert st["monthly"] == {"currency": "cad", "amount_cents": 4158}, "counts as a twelfth in the monthly figures"
+    assert datetime.fromisoformat(st["covered_until"]) > datetime.now(timezone.utc) + timedelta(days=360)
+    item["price"].update(unit_amount=4999, recurring={"interval": "month", "interval_count": 1})
+    hook(client, "customer.subscription.updated", sub)
+    st = status_of(client, super_headers, school)
+    assert (st["plan"], st["monthly"]["amount_cents"]) == ("month", 4999)
+
+
+def test_switching_to_yearly_shows_the_year_that_was_bought(client, school, super_headers):
+    year_end = NOW + 365 * 86400
+    inv = invoice(school["id"], amount=47500, sub=f"sub_s{school['n']}")
+    inv["lines"]["data"] = [{"amount": -2400, "period": {"start": NOW, "end": NOW + 14 * 86400}},  # credit for the unused days
+                            {"amount": 49900, "period": {"start": NOW, "end": year_end}}]
+    hook(client, "invoice.paid", inv)
+    row = payments(client, super_headers, school_id=school["id"])[0]
+    assert datetime.fromisoformat(row["period_end"]).timestamp() == year_end and row["amount_paid_cents"] == 47500
+
+
+def test_the_customer_page_is_the_one_made_for_edusafe(client, school, stripe_on, monkeypatch):
+    monkeypatch.setattr(get_settings(), "stripe_portal_configuration", "bpc_edusafe")
+    checkout(client, school["principal"], school, stripe_on)  # creates the customer
+    assert client.post("/api/v1/billing/create-portal-session", headers=school["principal"], json={}).status_code == 200
+    assert next(c for c in stripe_on.calls if c[0] == "create_portal")[3] == "bpc_edusafe"
+
+
+def test_cancelling_a_subscription_with_a_planned_change(monkeypatch):
+    """After "switch to monthly when my year is over", Stripe keeps the subscription in a schedule."""
+    import asyncio
+
+    calls = []
+
+    async def fake(path, *args, **_kw):
+        calls.append((path, *args))
+        if path == "subscriptions.cancel":
+            raise stripe_gateway.stripe.InvalidRequestError("The subscription is managed by a schedule", "id", http_status=400)
+        return {"id": "sub_1", "schedule": "sub_sched_1"} if path == "subscriptions.retrieve" else {}
+
+    monkeypatch.setattr(stripe_gateway, "_call", fake)
+    asyncio.run(stripe_gateway.cancel_subscription("sub_1"))
+    assert calls[-1] == ("subscription_schedules.cancel", "sub_sched_1")
+
+
+def test_the_first_price_in_an_old_settings_file_no_longer_counts(tmp_path):
+    from app.core.config import Settings
+
+    env = tmp_path / ".env"
+    env.write_text("SCHOOL_MONTHLY_PRICE_CENTS=1999\nSTRIPE_PRICE_ID_SCHOOL_MONTHLY=price_old\n", encoding="utf-8")
+    s = Settings(_env_file=env)
+    assert (s.school_price_month_cents, s.school_price_year_cents, s.stripe_price_month) == (4999, 49900, None)
+
+
+def test_the_website_shows_the_real_prices():
+    from app.core.config import BACKEND_DIR, Settings
+
+    page = (BACKEND_DIR.parent / "site" / "index.html").read_text(encoding="utf-8")
+    fields = Settings.model_fields
+    for cents in (fields["school_price_month_cents"].default, fields["school_price_year_cents"].default):
+        assert (f"${cents / 100:.2f}" if cents % 100 else f"${cents // 100}") in page
+    assert "19.99" not in page

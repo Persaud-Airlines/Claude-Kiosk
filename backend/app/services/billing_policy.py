@@ -1,9 +1,9 @@
 """When a location counts as paid, and what happens when it stops paying.
 
 A location is covered while EITHER its Stripe subscription is paid OR it has manual coverage (`paid_until`, set
-when the operator records a cheque, bank transfer or complimentary period). When neither covers it, it keeps
-working for 7 more days. After that its kiosks become unavailable, except for lockdown and fire, which always work:
-a school can never lose its emergency sign-in because of billing.
+when the operator records a cheque, bank transfer or complimentary period). When a payment is late, it keeps working for
+7 more days. When the customer cancelled, it stops as soon as the paid time is over. Then its kiosks become unavailable,
+except for lockdown and fire, which always work: a school can never lose its emergency sign-in because of billing.
 """
 from __future__ import annotations
 
@@ -52,11 +52,18 @@ def coverage(school: School, now: datetime | None = None) -> Coverage:
     return Coverage("GRACE", None, None, restricted_on, ceil((restricted_on - now) / timedelta(days=1)))
 
 
-def set_subscription_status(school: School, status: SubscriptionStatus, now: datetime | None = None) -> None:
-    """Every Stripe status change goes through here so the grace period starts (or stops) at the right moment."""
+def set_subscription_status(school: School, status: SubscriptionStatus, now: datetime | None = None, *,
+                            cancelled_at: datetime | None = None) -> None:
+    """Every Stripe status change goes through here so the grace period starts (or stops) at the right moment.
+
+    cancelled_at: when a subscription ended because someone cancelled it. The 7 days are for late payments, so they count as
+    used up at that moment. (Not a separate flag: a cheque recorded later has its own 7 days again when it runs out.)
+    """
     school.subscription_status = status
     if status in PAID:
         school.subscription_lapsed_at = None
+    elif cancelled_at is not None:
+        school.subscription_lapsed_at = min(as_utc(school.subscription_lapsed_at) or cancelled_at, cancelled_at - GRACE)
     elif school.subscription_lapsed_at is None:
         school.subscription_lapsed_at = now or utcnow()
 
@@ -74,4 +81,10 @@ def monthly_revenue(school: School) -> tuple[str, int]:
         return currency, 0
     if school.monthly_amount_cents is not None:
         return currency, school.monthly_amount_cents
-    return currency, s.school_monthly_price_cents if cov.paid_by == "stripe" else 0
+    return currency, s.school_price_month_cents if cov.paid_by == "stripe" else 0
+
+
+def price_list() -> dict[str, str | int]:
+    """What a school pays, as the portal shows it."""
+    s = get_settings()
+    return {"currency": s.billing_currency.lower(), "month_cents": s.school_price_month_cents, "year_cents": s.school_price_year_cents}

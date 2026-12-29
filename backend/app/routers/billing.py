@@ -23,9 +23,9 @@ from ..core.config import get_settings
 from ..core.database import get_db
 from ..core.deps import ADMIN_ROLES, get_location, require_fleet
 from ..models import OrganizationBoard, Role, School, StripeWebhookEvent, SubscriptionStatus, User
-from ..schemas import CheckoutRequest, UrlResponse
+from ..schemas import CheckoutRequest, PortalRequest, UrlResponse
 from ..services import stripe_gateway
-from ..services.billing_policy import set_subscription_status
+from ..services.billing_policy import price_list, set_subscription_status
 from ..services.directory import billing_state
 from ..services.payments import (
     apply_subscription,
@@ -79,15 +79,23 @@ async def _ensure_customer(db: AsyncSession, owner: OrganizationBoard | School, 
     return customer["id"]
 
 
-def _line_item() -> dict:
+async def _line_item(plan: str) -> dict:
+    """The price prepared in Stripe, as long as it costs exactly what the portal shows. Otherwise the shown amount itself."""
     s = get_settings()
-    if s.stripe_price_id_school_monthly:
-        return {"price": s.stripe_price_id_school_monthly, "quantity": 1}
+    currency, cents = s.billing_currency.lower(), s.school_price_year_cents if plan == "year" else s.school_price_month_cents
+    if price_id := (s.stripe_price_year if plan == "year" else s.stripe_price_month):
+        try:
+            p = await stripe_gateway.get_price(price_id)
+        except stripe.InvalidRequestError:  # deleted, or from the test account while the live key is in use
+            p = {}
+        if p.get("active") and (p.get("unit_amount"), p.get("currency"), (p.get("recurring") or {}).get("interval")) == (cents, currency, plan):
+            return {"price": price_id, "quantity": 1}
+        log.warning("Stripe price %s is not %s %s per %s. Run scripts/stripe_setup.py again.", price_id, cents / 100, currency.upper(), plan)
     return {
         "price_data": {
-            "currency": s.billing_currency.lower(),
-            "unit_amount": s.school_monthly_price_cents,
-            "recurring": {"interval": "month"},
+            "currency": currency,
+            "unit_amount": cents,
+            "recurring": {"interval": plan},
             "product_data": {"name": "EduSafe school subscription"},
         },
         "quantity": 1,
@@ -132,7 +140,7 @@ async def create_checkout_session(
             "mode": "subscription",
             "customer": customer_id,
             "client_reference_id": str(school_id),
-            "line_items": [_line_item()],
+            "line_items": [await _line_item(body.plan)],
             "metadata": {"school_id": str(school_id)},
             # The name of the school appears on invoices and in the billing page, next to each subscription.
             "subscription_data": {"metadata": {"school_id": str(school_id)}, "description": f"EduSafe for {school_name}"[:500]},
@@ -143,15 +151,15 @@ async def create_checkout_session(
     except stripe_gateway.StripeError as exc:
         raise stripe_gateway.unavailable(exc)
     await audit(db, "UPDATE_SUBSCRIPTION", request=request, actor_user_id=user.id, school_id=school_id,
-                details={"step": "checkout_started"}, commit=True)
+                details={"step": "checkout_started", "plan": body.plan}, commit=True)
     return UrlResponse(url=session["url"])
 
 
 @router.post("/create-portal-session", response_model=UrlResponse)
 async def create_portal_session(
-    body: CheckoutRequest, request: Request, user: User = Depends(require_fleet), db: AsyncSession = Depends(get_db)
+    body: PortalRequest, request: Request, user: User = Depends(require_fleet), db: AsyncSession = Depends(get_db)
 ):
-    """Stripe's own page for cards, invoices and cancelling."""
+    """Stripe's own page for cards, invoices, switching between monthly and yearly, and cancelling."""
     stripe_gateway.require_configured()
     s = get_settings()
     if user.role == Role.SUPERSUDO:
@@ -167,7 +175,7 @@ async def create_portal_session(
     if not customer_id:
         raise HTTPException(status.HTTP_409_CONFLICT, "There is nothing to manage yet. Start a subscription first")
     try:
-        page = await stripe_gateway.create_portal(customer_id, back)
+        page = await stripe_gateway.create_portal(customer_id, back, s.stripe_portal_configuration)
     except stripe_gateway.StripeError as exc:
         raise stripe_gateway.unavailable(exc)
     await audit(db, "OPEN_BILLING_PORTAL", request=request, actor_user_id=user.id, school_id=school.id if school else None, commit=True)
@@ -179,14 +187,13 @@ async def billing_status(
     school_id: uuid.UUID | None = None, user: User = Depends(require_fleet), db: AsyncSession = Depends(get_db)
 ):
     school = await get_location(db, user, _school_id(user, school_id))
-    s = get_settings()
     org = await _organization_of(db, school)
     org_pays = await _organization_pays(db, org)
     own = _own_customer(school, org)
     return {
         "school_id": str(school.id),
         **billing_state(school).model_dump(),
-        "price": {"currency": s.billing_currency.lower(), "amount_cents": s.school_monthly_price_cents},
+        "prices": price_list(),
         "stripe_configured": stripe_gateway.configured(),
         "managed_by_organization": org.name if org_pays else None,
         "can_manage": user.role == Role.ORG_ADMIN or (user.role in ADMIN_ROLES and not org_pays),

@@ -37,7 +37,8 @@ A `401` with the detail `device_revoked` tells a kiosk to erase itself; it is se
 | GET | `/kiosks/{id}/log` | A |
 | GET | `/payments`, `/payments/summary`, `/payments/export.csv` | O, G, A (each its own) |
 | POST | `/payments/manual`, `/payments/{id}/void`, `/payments/sync` | O |
-| GET, POST | `/billing/status`, `/billing/create-checkout-session`, `/billing/create-portal-session` | whoever pays for the location |
+| GET | `/billing/status` | whoever sees the location: state, plan, prices |
+| POST | `/billing/create-checkout-session`, `/billing/create-portal-session` | whoever pays for the location. `{school_id?, plan: "month" or "year"}` |
 | POST | `/billing/webhook` | Stripe (signed) |
 | GET | `/admin/overview`, `/admin/activity` | O |
 

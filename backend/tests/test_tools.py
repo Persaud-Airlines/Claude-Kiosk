@@ -47,7 +47,7 @@ def test_stripe_setup_keeps_other_settings(tmp_path):
     import stripe_setup
 
     env = tmp_path / ".env"
-    env.write_text("# comment stays\nJWT_SECRET=keep=me\nSTRIPE_SECRET_KEY=\nSMTP=1\n", encoding="utf-8")
+    env.write_text("# comment stays\nJWT_SECRET=keep=me\nSCHOOL_MONTHLY_PRICE_CENTS=1999\nSTRIPE_SECRET_KEY=\nSMTP=1\n", encoding="utf-8")
     stripe_setup.set_env({"STRIPE_SECRET_KEY": "sk_test_x", "BILLING_CURRENCY": "cad"}, env)
     assert env.read_text(encoding="utf-8") == "# comment stays\nJWT_SECRET=keep=me\nSTRIPE_SECRET_KEY=sk_test_x\nSMTP=1\nBILLING_CURRENCY=cad\n"
     r = tool("stripe_setup.py", "--yes", PUBLIC_BASE_URL="http://localhost:8000")
@@ -258,3 +258,74 @@ def test_demo_accounts_are_never_created_on_a_live_server(tmp_path):
     r = tool("seed_demo.py", **env, **live)
     assert r.returncode != 0 and "live server" in r.stderr and not (tmp_path / "demo.db").exists(), r.stderr
     assert tool("seed_demo.py", **env).returncode == 0
+
+
+def test_stripe_setup_makes_two_prices_of_one_product():
+    sys.path.insert(0, str(BACKEND_DIR / "scripts"))
+    import stripe_setup
+
+    class Obj(dict):
+        __getattr__ = dict.__getitem__
+        to_dict = dict.copy
+
+    class Collection:
+        def __init__(self):
+            self.items = []
+
+        def list(self, params):
+            keys = params.get("lookup_keys")
+            return Obj(data=[i for i in self.items if not keys or i.get("lookup_key") in keys])
+
+        def create(self, params):
+            self.items.append(Obj(id=f"id_{len(self.items) + 1}", **params))
+            return self.items[-1]
+
+        def update(self, oid, params):
+            next(i for i in self.items if i.id == oid).update(params)
+            return Obj(id=oid)
+
+    v1 = type("V", (), {"prices": Collection(), "products": Collection(), "billing_portal": type("B", (), {"configurations": Collection()})})
+    client, cents = type("C", (), {"v1": v1}), {"month": 4999, "year": 49900}
+    product, prices = stripe_setup.find_or_create_prices(client, "cad", cents)
+    made = [(p.unit_amount, p.recurring["interval"], p.product) for p in v1.prices.items]
+    assert made == [(4999, "month", product), (49900, "year", product)]
+    assert stripe_setup.find_or_create_prices(client, "cad", cents) == (product, prices)  # nothing is made twice
+    stripe_setup.find_or_create_prices(client, "cad", {**cents, "month": 5999})  # a price change: same product, one new price
+    assert len(v1.prices.items) == 3 and {p.product for p in v1.prices.items} == {product}
+
+    mine = v1.billing_portal.configurations
+    mine.items.append(Obj(id="made_in_the_dashboard", metadata={}))
+    page = stripe_setup.customer_page(client, product, list(prices.values()))
+    assert stripe_setup.customer_page(client, product, list(prices.values())) == page and len(mine.items) == 2
+    assert mine.items[0] == {"id": "made_in_the_dashboard", "metadata": {}}
+    assert mine.items[1].features["subscription_update"]["products"] == [
+        {"product": product, "prices": list(prices.values()), "adjustable_quantity": {"enabled": False}}]
+
+
+def test_stripe_setup_check_finds_what_is_missing(monkeypatch, capsys):
+    sys.path.insert(0, str(BACKEND_DIR / "scripts"))
+    import stripe_setup
+
+    class Obj(dict):
+        __getattr__ = dict.__getitem__
+        to_dict = dict.copy
+
+    url = "https://edu.example.com/api/v1/billing/webhook"
+    good = {"month": Obj(active=True, unit_amount=4999, currency="cad", recurring={"interval": "month"}),
+            "year": Obj(active=True, unit_amount=49900, currency="cad", recurring={"interval": "year"})}
+    hook = Obj(url=url, status="enabled", enabled_events=[*stripe_setup.EVENTS, "extra.event"])
+
+    def run(prices=good, hooks=(hook,), answer=400):
+        v1 = type("V", (), {"prices": type("P", (), {"retrieve": staticmethod(lambda pid: prices[pid])}),
+                            "webhook_endpoints": type("W", (), {"list": staticmethod(lambda params: Obj(data=list(hooks)))})})
+        monkeypatch.setattr(stripe_setup.httpx, "post", lambda *_a, **_k: type("R", (), {"status_code": answer}))
+        s = Settings(_env_file=None, stripe_price_month="month", stripe_price_year="year", billing_currency="cad")
+        code = stripe_setup.check(type("C", (), {"v1": v1}), s, url)
+        return code, capsys.readouterr().out
+
+    code, out = run()
+    assert code == 0 and "Everything is connected" in out and "PROBLEM" not in out
+    assert run(prices={**good, "year": Obj(good["year"], unit_amount=19900)})[0] == 1
+    assert run(hooks=())[0] == 1 and run(hooks=(Obj(hook, status="disabled"),))[0] == 1
+    assert run(hooks=(Obj(hook, enabled_events=["invoice.paid"]),))[0] == 1, "cancellations would never arrive"
+    assert "Restart it" in run(answer=503)[1] and "tunnel" in run(answer=502)[1]

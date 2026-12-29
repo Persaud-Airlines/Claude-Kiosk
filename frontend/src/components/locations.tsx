@@ -30,7 +30,7 @@ export function LocationsTable({ items, showOrganization, empty }: { items: Loca
               <td className="td"><BillingBadge b={l.billing} />{l.billing.state === "GRACE" && <span className="block text-xs text-slate-500">{l.billing.days_left} day{l.billing.days_left === 1 ? "" : "s"} left</span>}</td>
               <td className="td tabular-nums">{l.kiosks_total === 0 ? <span className="text-slate-500">none</span> : <span className={l.kiosks_online < l.kiosks_total ? "font-semibold text-amber-700" : ""}>{l.kiosks_online} of {l.kiosks_total}</span>}</td>
               <td className="td tabular-nums">{l.rooms_total}</td>
-              <td className="td whitespace-nowrap text-right tabular-nums">{l.billing.monthly.amount_cents ? formatMoney(l.billing.monthly.amount_cents, l.billing.monthly.currency) : "—"}</td>
+              <td className="td whitespace-nowrap text-right tabular-nums">{l.billing.monthly.amount_cents ? formatMoney(l.billing.monthly.amount_cents, l.billing.monthly.currency) : "—"}{l.billing.plan === "year" && <span className="block text-xs text-slate-500">yearly</span>}</td>
               <td className="td text-right text-slate-400"><ChevronRight className="inline h-4 w-4" /></td>
             </tr>
           ))}

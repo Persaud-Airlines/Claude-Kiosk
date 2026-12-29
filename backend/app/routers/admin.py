@@ -43,7 +43,8 @@ async def overview(_: User = Depends(require_supersudo), db: AsyncSession = Depe
         if cents:
             recurring[currency] += cents
         states[coverage(sc).state] += 1
-    zone = ZoneInfo(get_settings().business_timezone)
+    s = get_settings()
+    zone = ZoneInfo(s.business_timezone)
     month = datetime.combine(datetime.now(zone).date().replace(day=1), time.min, tzinfo=zone)
     unpaid = await location_views(db, [sc for sc in schools if coverage(sc).state in ("GRACE", "RESTRICTED")])
     failed = (await db.execute(select(Payment).where(Payment.status == PaymentStatus.FAILED)
@@ -66,6 +67,8 @@ async def overview(_: User = Depends(require_supersudo), db: AsyncSession = Depe
         "offline_kiosks": sorted(({"school_id": str(sc.id), "school_name": sc.name, "offline": offline[sc.id]}
                                   for sc in schools if offline.get(sc.id)), key=lambda x: -x["offline"])[:10],
         "stripe_configured": stripe_gateway.configured(),
+        "stripe_setup_outdated": stripe_gateway.configured() and not all(
+            (s.stripe_webhook_secret, s.stripe_price_month, s.stripe_price_year, s.stripe_portal_configuration)),
     }
 
 

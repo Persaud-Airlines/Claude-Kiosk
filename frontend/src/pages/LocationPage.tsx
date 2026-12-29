@@ -1,18 +1,18 @@
 import { useState, type FormEvent } from "react";
 import { useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { CreditCard, ExternalLink, HandCoins, KeyRound, Link2, Pencil, Trash2, UserPlus } from "lucide-react";
-import { billingSentence, BillingBadge, PaymentsTable, RecordPaymentModal } from "../components/billing";
+import { billingSentence, BillingBadge, PaymentsTable, PlanPicker, RecordPaymentModal } from "../components/billing";
 import { RoomsAndKiosks } from "../components/locations";
 import { AddPersonModal, LinkModal, PeopleTable } from "../components/people";
 import { Breadcrumbs, CopyButton, ErrorNote, Field, LoadState, Modal, PageHeader, Stat } from "../components/ui";
 import { TypedDeleteModal } from "../components/TypedDeleteModal";
-import { api, errorText, type LocationDetail, type Money, type Organization, type PasswordLink, type Payment, type User } from "../lib/api";
+import { api, errorText, type LocationDetail, type Organization, type PasswordLink, type Payment, type Plan, type Prices, type User } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { formatMoney } from "../lib/format";
 import { useLoad } from "../lib/useLoad";
 
 export interface BillingStatus {
-  price: Money;
+  prices: Prices;
   stripe_configured: boolean;
   managed_by_organization: string | null;
   can_manage: boolean;
@@ -48,7 +48,7 @@ export default function LocationPage() {
       <div className="mb-6 grid grid-cols-2 gap-3 lg:grid-cols-4">
         <Stat label="Kiosks online" value={`${d.kiosks_online} of ${d.kiosks_total}`} tone={d.kiosks_online < d.kiosks_total ? "amber" : "slate"} />
         <Stat label="Rooms" value={d.rooms_total} />
-        <Stat label="Per month" value={<span className="text-2xl">{d.billing.monthly.amount_cents ? formatMoney(d.billing.monthly.amount_cents, d.billing.monthly.currency) : "—"}</span>} />
+        <Stat label="Per month" value={<span className="text-2xl">{d.billing.monthly.amount_cents ? formatMoney(d.billing.monthly.amount_cents, d.billing.monthly.currency) : "—"}{d.billing.plan === "year" && <span className="block text-xs font-medium text-slate-500">paid by the year</span>}</span>} />
         <Stat label="Billing" value={<BillingBadge b={d.billing} />} />
       </div>
 
@@ -96,15 +96,18 @@ function Subscription({ d, operator, onChanged }: { d: LocationDetail; operator:
   const st = useLoad(() => api<BillingStatus>(`/api/v1/billing/status?school_id=${d.id}`), [d.id]);
   const [recording, setRecording] = useState(false);
   const [payLink, setPayLink] = useState<string | null>(null);
+  const [choosing, setChoosing] = useState(false);
+  const [plan, setPlan] = useState<Plan>("month");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const covered = d.billing.state === "ACTIVE" || d.billing.state === "TRIAL";
   const owes = ["past_due", "unpaid"].includes(d.billing.subscription_status);
-  const go = async (path: string) => {
+  const go = async (path: string, extra: object = {}) => {
     setBusy(true);
     setError(null);
     try {
-      const r = await api<{ url: string }>(path, { method: "POST", json: { school_id: d.id } });
+      const r = await api<{ url: string }>(path, { method: "POST", json: { school_id: d.id, ...extra } });
+      setChoosing(false);
       if (operator) setPayLink(r.url);
       else window.location.assign(r.url);
     } catch (e) {
@@ -113,25 +116,35 @@ function Subscription({ d, operator, onChanged }: { d: LocationDetail; operator:
       setBusy(false);
     }
   };
-  const subscribe = () => go("/api/v1/billing/create-checkout-session");
   return (
     <section className="card p-5">
       <div className="flex items-center justify-between gap-3"><h2 className="flex items-center gap-2 font-bold text-slate-900"><CreditCard className="h-4 w-4" /> Subscription</h2><BillingBadge b={d.billing} /></div>
       <p className="mt-3 text-sm text-slate-700">{billingSentence(d.billing)}</p>
-      {st.data && <p className="mt-1 text-sm text-slate-500">Price: {formatMoney(st.data.price.amount_cents, st.data.price.currency)} per month.</p>}
+      {st.data && d.billing.paid_by !== "stripe" && <p className="mt-1 text-sm text-slate-500">Price: {formatMoney(st.data.prices.month_cents, st.data.prices.currency)} per month or {formatMoney(st.data.prices.year_cents, st.data.prices.currency)} per year.</p>}
       <div className="mt-4 flex flex-wrap gap-2">
         {operator && <button className="btn-primary" onClick={() => setRecording(true)}><HandCoins className="h-4 w-4" /> Record a payment</button>}
-        {operator && !covered && !owes && st.data?.stripe_configured && <button className="btn-secondary" disabled={busy} onClick={subscribe}><Link2 className="h-4 w-4" /> Create payment link</button>}
-        {!operator && !owes && d.billing.paid_by !== "stripe" && <button className="btn-primary" disabled={busy || !st.data?.stripe_configured} onClick={subscribe}><CreditCard className="h-4 w-4" /> Subscribe</button>}
-        {!operator && st.data?.has_customer && <button className="btn-secondary" disabled={busy || !st.data.stripe_configured} onClick={() => go("/api/v1/billing/create-portal-session")}><ExternalLink className="h-4 w-4" /> {owes ? "Update card and pay" : "Cards and invoices"}</button>}
+        {operator && !covered && !owes && st.data?.stripe_configured && <button className="btn-secondary" disabled={busy} onClick={() => setChoosing(true)}><Link2 className="h-4 w-4" /> Create payment link</button>}
+        {!operator && !owes && d.billing.paid_by !== "stripe" && <button className="btn-primary" disabled={busy || !st.data?.stripe_configured} onClick={() => setChoosing(true)}><CreditCard className="h-4 w-4" /> Subscribe</button>}
+        {!operator && st.data?.has_customer && <button className="btn-secondary" disabled={busy || !st.data.stripe_configured} onClick={() => go("/api/v1/billing/create-portal-session")}><ExternalLink className="h-4 w-4" /> {owes ? "Update card and pay" : d.billing.paid_by === "stripe" ? "Change plan, card or cancel" : "Cards and invoices"}</button>}
       </div>
-      {st.data && !st.data.stripe_configured && <p className="mt-3 text-sm text-amber-800">{operator ? "Card payments are not set up yet: add your Stripe keys to the server (docs/DEPLOYMENT.md, section 9)." : "Card payments are not available yet. Please contact EduSafe to arrange payment."}</p>}
+      {st.data && !st.data.stripe_configured && <p className="mt-3 text-sm text-amber-800">{operator ? "Card payments are not connected yet: run scripts\\stripe_setup.py on the server (docs/DEPLOYMENT.md, section 9)." : "Card payments are not available yet. Please contact EduSafe to arrange payment."}</p>}
       <div className="mt-3"><ErrorNote error={error ?? st.error} /></div>
       {recording && <RecordPaymentModal organizationId={d.organization_id ?? undefined} locationId={d.id} onClose={() => setRecording(false)} onSaved={() => { setRecording(false); onChanged(); }} />}
+      {choosing && st.data && (
+        <Modal open onClose={() => setChoosing(false)} title={operator ? "Create a payment link" : "Subscribe"} wide>
+          <p className="mb-4 text-sm text-slate-600">{operator ? `How should the customer pay for ${d.name}?` : `How would you like to pay for ${d.name}? You enter your card on Stripe's own page.`}</p>
+          <PlanPicker prices={st.data.prices} value={plan} onChange={setPlan} />
+          <div className="mt-3"><ErrorNote error={error} /></div>
+          <div className="mt-5 flex justify-end gap-2">
+            <button className="btn-secondary" onClick={() => setChoosing(false)}>Cancel</button>
+            <button className="btn-primary" disabled={busy} onClick={() => go("/api/v1/billing/create-checkout-session", { plan })}>{operator ? "Create link" : "Continue to payment"}</button>
+          </div>
+        </Modal>
+      )}
       {payLink && (
         <Modal open onClose={() => setPayLink(null)} title="Payment link" wide>
           <div className="space-y-4 text-sm text-slate-600">
-            <p>Send this to the customer. They enter their card on Stripe's own page, and {d.name} is then paid every month. The link works for 24 hours.</p>
+            <p>Send this to the customer. They enter their card on Stripe's own page, and {d.name} is then paid every {plan}. The link works for 24 hours.</p>
             <div className="flex gap-2"><input className="input font-mono text-xs" readOnly value={payLink} aria-label="Payment link" /><CopyButton text={payLink} label="Copy link" /></div>
           </div>
         </Modal>

@@ -19,6 +19,7 @@ interface Overview {
   failed_payments: Payment[];
   offline_kiosks: { school_id: string; school_name: string; offline: number }[];
   stripe_configured: boolean;
+  stripe_setup_outdated: boolean;
 }
 
 export default function OverviewPage() {
@@ -36,7 +37,10 @@ export default function OverviewPage() {
       <PageHeader title="Overview" subtitle={`${ov.organizations} organization${ov.organizations === 1 ? "" : "s"}, ${ov.locations} location${ov.locations === 1 ? "" : "s"}`} />
       <LoadState data={ov} error={error} onRetry={reload} />
       {!ov.stripe_configured && (
-        <p className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"><b>Card payments are off.</b> Add your Stripe keys to the server to let customers subscribe (docs/DEPLOYMENT.md, section 9). Until then you can record payments yourself.</p>
+        <p className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"><b>Card payments are off.</b> Run scripts\stripe_setup.py on the server to connect your Stripe account (docs/DEPLOYMENT.md, section 9). Until then you can record payments yourself.</p>
+      )}
+      {ov.stripe_setup_outdated && (
+        <p className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900"><b>Stripe is only partly connected.</b> Run scripts\stripe_setup.py on the server once more, then restart it. Until then, payments and cancellations can take up to six hours to show here.</p>
       )}
       <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <Stat label="Received this month" value={<span className="text-2xl">{formatMoneyList(ov.received_this_month)}</span>} />

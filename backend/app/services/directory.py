@@ -25,7 +25,8 @@ def billing_state(school: School) -> BillingState:
     return BillingState(
         state=cov.state, paid_by=cov.paid_by, subscription_status=school.subscription_status,
         covered_until=cov.covered_until, cancels_at_period_end=bool(school.cancel_at_period_end) and cov.paid_by == "stripe",
-        restricted_on=cov.restricted_on, days_left=cov.days_left, monthly=Money(currency=currency, amount_cents=cents),
+        restricted_on=cov.restricted_on, days_left=cov.days_left,
+        plan=school.billing_interval if cov.paid_by == "stripe" else None, monthly=Money(currency=currency, amount_cents=cents),
     )
 
 

@@ -21,11 +21,19 @@ Whatever you or an organization do in a school appears in that school's audit lo
 
 An organization without an administrator is fine: each principal then pays for their own school.
 
-A new location has **7 days** to pay. After that its kiosks show "This kiosk is unavailable" for everyday use. Lockdown and fire always work.
+The price is **$49.99 a month or $499 a year** (CAD) for each school. A new location has **7 days** to pay. After that its kiosks show "This kiosk is unavailable" for everyday use. Lockdown and fire always work.
 
 ## Payments
 
-* **By card:** the customer clicks **Subscribe** on a location, or you click **Create payment link** and send it to them. Each location is its own monthly subscription. Payments, failures and refunds appear by themselves.
+* **By card:** the customer clicks **Subscribe** on a location, or you click **Create payment link** and send it to them. They choose monthly or yearly. Each location is its own subscription. Stripe takes the money; payments, failures, refunds and cancellations appear here by themselves.
+* **Changing or cancelling:** the customer clicks **Change plan, card or cancel**, or you do it in the Stripe dashboard. From monthly to yearly happens at once, and the unused days are taken off. From yearly to monthly happens when the paid year is over.
+
+| In Stripe | In EduSafe |
+|---|---|
+| Subscribed or paid | Kiosks on within 30 seconds |
+| Cancelled | Kiosks work until the end of the time they paid for, then switch off. If you cancel "immediately" in Stripe, they switch off at once |
+| Card declined | 7 more days while Stripe tries again, then the kiosks switch off. Paying switches them back on |
+
 * **By cheque or bank transfer:** click **Record a payment**, tick the locations it covers and enter the last covered day. They count as paid until then, plus 7 days.
 * **Free period:** the same, with **Complimentary**.
 * Recorded by mistake, or the cheque bounced: **Void this payment**. It stays in the history.
@@ -53,6 +61,6 @@ Commands reach a kiosk within 30 seconds and are blocked during a lockdown or fi
 | A principal cannot get in | Location page > **Add or reset a principal** > enter their email > send the link |
 | A kiosk is offline | Check its power and Wi-Fi. Sign-ins and sign-outs made while offline are sent when it is back, also during a lockdown |
 | "Camera not detected" | See [FIRMWARE.md](FIRMWARE.md): the webcam belongs on the USB port, not the UART pins |
-| A payment is missing | **Payments > Update from Stripe**. This also runs by itself every six hours |
+| A payment is missing | **Payments > Update from Stripe**. This also runs by itself every six hours. If it happens again, run `deploy\windows\connect-stripe.ps1 -Check` on the server PC |
 | The server PC is broken, or data is missing | [DEPLOYMENT.md](DEPLOYMENT.md), "When the server PC is broken". Kiosks keep taking sign-ins meanwhile |
 | The portal does not open | On the server PC, as administrator: `powershell -ExecutionPolicy Bypass -File C:\DeTechtive\deploy\windows\restart.ps1` |

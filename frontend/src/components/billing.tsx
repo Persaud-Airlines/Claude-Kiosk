@@ -1,6 +1,6 @@
 import { useMemo, useState, type FormEvent } from "react";
 import { Ban, ExternalLink, FileText } from "lucide-react";
-import { api, errorText, type BillingState, type Location, type Organization, type Payment, type PaymentStatus } from "../lib/api";
+import { api, errorText, type BillingState, type Location, type Organization, type Payment, type PaymentStatus, type Plan, type Prices } from "../lib/api";
 import { formatDate, formatLastDay, formatMoney, isoDay } from "../lib/format";
 import { useLoad } from "../lib/useLoad";
 import { ConfirmModal, Empty, ErrorNote, Field, Menu, Modal } from "./ui";
@@ -20,11 +20,41 @@ export function BillingBadge({ b }: { b: BillingState }) {
 export function billingSentence(b: BillingState): string {
   if (b.state === "ACTIVE" || b.state === "TRIAL") {
     if (b.paid_by === "manual") return `Paid until ${formatLastDay(b.covered_until)} (recorded by EduSafe).`;
-    if (b.cancels_at_period_end) return `Cancelled. Kiosks keep working until ${formatDate(b.covered_until)}.`;
-    return b.covered_until ? `Renews on ${formatDate(b.covered_until)}.` : "The subscription is active.";
+    if (b.cancels_at_period_end) return `Cancelled. Kiosks keep working until ${formatDate(b.covered_until)}, then they are switched off. Lockdown and fire keep working.`;
+    const plan = b.plan === "year" ? "Yearly plan. " : b.plan === "month" ? "Monthly plan. " : "";
+    return plan + (b.covered_until ? `Renews on ${formatDate(b.covered_until)}.` : "The subscription is active.");
   }
   if (b.state === "GRACE") return `Not paid. Kiosks stop working in ${b.days_left} day${b.days_left === 1 ? "" : "s"}, on ${formatDate(b.restricted_on)}. Lockdown and fire keep working.`;
-  return `Kiosks have been off since ${formatDate(b.restricted_on)} because the subscription is not paid. Lockdown and fire still work.`;
+  return `Kiosks have been off since ${formatDate(b.restricted_on)} because the subscription ${b.subscription_status === "canceled" ? "was cancelled" : "is not paid"}. Lockdown and fire still work.`;
+}
+
+/** Monthly or yearly, side by side. Says what a year saves, so that nobody has to work it out. */
+export function PlanPicker({ prices, value, onChange }: { prices: Prices; value: Plan; onChange: (p: Plan) => void }) {
+  const saved = prices.month_cents * 12 - prices.year_cents;
+  const plans: { id: Plan; title: string; cents: number; per: string; note: string }[] = [
+    { id: "month", title: "Monthly", cents: prices.month_cents, per: "per month", note: "Cancel at the end of any month" },
+    { id: "year", title: "Yearly", cents: prices.year_cents, per: "per year", note: saved > 0 ? `Saves ${formatMoney(saved, prices.currency)} a year` : "One invoice a year" },
+  ];
+  return (
+    <fieldset className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+      <legend className="sr-only">Plan</legend>
+      {plans.map((p) => (
+        <label key={p.id} className={`relative cursor-pointer rounded-xl border-2 p-4 focus-within:ring-2 focus-within:ring-brand-100 ${value === p.id ? "border-brand-600 bg-brand-50" : "border-slate-200 hover:border-slate-300"}`}>
+          <input type="radio" name="plan" className="absolute right-4 top-4 h-4 w-4" checked={value === p.id} onChange={() => onChange(p.id)} />
+          <span className="block text-sm font-semibold text-slate-700">{p.title}</span>
+          <span className="mt-1 block text-2xl font-extrabold tabular-nums text-slate-900">{formatMoney(p.cents, prices.currency)}</span>
+          <span className="block text-sm text-slate-500">{p.per}</span>
+          <span className={`mt-2 block text-sm ${p.id === "year" ? "font-semibold text-emerald-700" : "text-slate-500"}`}>{p.note}</span>
+        </label>
+      ))}
+    </fieldset>
+  );
+}
+
+/** The list price for a period paid by cheque or bank transfer: whole years at the yearly price, the rest by the month. */
+export function listPrice(from: string, until: string, prices: Prices): number {
+  const months = Math.max(1, Math.round((Date.parse(until) - Date.parse(from) + 86400000) / 86400000 / 30.44));
+  return Math.floor(months / 12) * prices.year_cents + Math.min((months % 12) * prices.month_cents, prices.year_cents);
 }
 
 const PAYMENT: Record<PaymentStatus, [string, string]> = {
@@ -196,21 +226,24 @@ function niceStep(raw: number): number {
 /** Cheque, bank transfer or a free period, for one or several locations of an organization. */
 export function RecordPaymentModal({ organizationId, locationId, onClose, onSaved }: { organizationId?: string; locationId?: string; onClose: () => void; onSaved: () => void }) {
   const orgs = useLoad(() => api<Organization[]>("/api/v1/organizations"), []);
-  const settings = useLoad(() => api<{ currency: string; price_cents: number }>("/api/v1/payments/summary?months=1"), []);
+  const settings = useLoad(() => api<{ prices: Prices }>("/api/v1/payments/summary?months=1"), []);
   const [org, setOrg] = useState(organizationId ?? "");
   const locations = useLoad(() => (org ? api<Location[]>(`/api/v1/locations?organization_id=${org}`) : Promise.resolve([])), [org]);
   const [chosen, setChosen] = useState<string[] | null>(locationId ? [locationId] : null);
   const today = new Date();
   const [f, setF] = useState({
-    method: "CHEQUE", amount: "", currency: "", reference: "", note: "", received_on: isoDay(today), covers_from: isoDay(today),
+    method: "CHEQUE", amount: null as string | null, currency: "", reference: "", note: "", received_on: isoDay(today), covers_from: isoDay(today),
     covers_until: isoDay(new Date(today.getFullYear() + 1, today.getMonth(), today.getDate() - 1)),
   });
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const free = f.method === "COMPLIMENTARY";
-  const currency = (f.currency || settings.data?.currency || "usd").toLowerCase();
+  const prices = settings.data?.prices;
+  const currency = (f.currency || prices?.currency || "cad").toLowerCase();
+  // Filled in from the price list until someone types another amount.
+  const amount = f.amount ?? (prices && f.covers_from && f.covers_until >= f.covers_from ? (listPrice(f.covers_from, f.covers_until, prices) / 100).toFixed(2) : "");
   const ids = chosen ?? (locations.data ?? []).map((l) => l.id);
-  const cents = free ? 0 : Math.round(Number(f.amount.replace(",", ".")) * 100);
+  const cents = free ? 0 : Math.round(Number(amount.replace(",", ".")) * 100);
   const valid = ids.length > 0 && (free || cents > 0);
   const set = (k: keyof typeof f) => (e: { target: { value: string } }) => setF({ ...f, [k]: e.target.value });
   const submit = async (e: FormEvent) => {
@@ -261,9 +294,10 @@ export function RecordPaymentModal({ organizationId, locationId, onClose, onSave
           <>
             <Field label="Amount per location">
               <div className="flex gap-2">
-                <input className="input" inputMode="decimal" required placeholder="239.88" pattern="\d+([.,]\d{1,2})?" value={f.amount} onChange={set("amount")} />
+                <input className="input" inputMode="decimal" required pattern="\d+([.,]\d{1,2})?" value={amount} onChange={set("amount")} />
                 <select className="input w-24" aria-label="Currency" value={currency} onChange={set("currency")}><option value="cad">CAD</option><option value="usd">USD</option></select>
               </div>
+              {f.amount === null && <span className="mt-1 block text-xs font-normal normal-case text-slate-500">The list price for this period. Change it if they paid something else.</span>}
             </Field>
             <Field label="Reference"><input className="input" maxLength={100} placeholder="Cheque or transfer number" value={f.reference} onChange={set("reference")} /></Field>
           </>

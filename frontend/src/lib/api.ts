@@ -45,6 +45,15 @@ export interface Money {
   amount_cents: number;
 }
 
+export type Plan = "month" | "year";
+
+/** What a school pays, by the month or by the year. */
+export interface Prices {
+  currency: string;
+  month_cents: number;
+  year_cents: number;
+}
+
 export interface BillingState {
   state: "ACTIVE" | "TRIAL" | "GRACE" | "RESTRICTED";
   paid_by: "stripe" | "manual" | null;
@@ -53,6 +62,7 @@ export interface BillingState {
   cancels_at_period_end: boolean;
   restricted_on: string | null;
   days_left: number;
+  plan: Plan | null;
   monthly: Money;
 }
 

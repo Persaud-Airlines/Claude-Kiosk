@@ -79,8 +79,15 @@ async def create_checkout(params: dict) -> dict:
     return await _call("checkout.sessions.create", params=params)
 
 
-async def create_portal(customer_id: str, return_url: str) -> dict:
-    return await _call("billing_portal.sessions.create", params={"customer": customer_id, "return_url": return_url})
+async def create_portal(customer_id: str, return_url: str, configuration: str | None = None) -> dict:
+    params = {"customer": customer_id, "return_url": return_url}
+    if configuration:  # without it Stripe needs a default page, which exists only if someone saved it in the dashboard
+        params["configuration"] = configuration
+    return await _call("billing_portal.sessions.create", params=params)
+
+
+async def get_price(price_id: str) -> dict:
+    return await _call("prices.retrieve", price_id)
 
 
 async def get_subscription(subscription_id: str) -> dict:
@@ -92,8 +99,13 @@ async def cancel_subscription(subscription_id: str) -> None:
     try:
         await _call("subscriptions.cancel", subscription_id)
     except stripe.InvalidRequestError as exc:
-        if exc.http_status != 404 and "canceled" not in str(exc).lower():
+        if exc.http_status == 404 or "canceled" in str(exc).lower():
+            return
+        # Someone who chose to go from yearly to monthly has a schedule waiting, and that can own the subscription.
+        schedule = object_id((await get_subscription(subscription_id)).get("schedule"))
+        if not schedule:
             raise
+        await _call("subscription_schedules.cancel", schedule)
 
 
 async def list_subscriptions(customer_id: str) -> list[dict]:

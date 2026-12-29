@@ -191,7 +191,8 @@ class School(Base):
     cancel_at_period_end: Mapped[bool] = mapped_column(Boolean, default=False)
     # Coverage bought outside Stripe (cheque, bank transfer). Independent of the Stripe status: either one counts.
     paid_until: Mapped[datetime | None] = mapped_column(TZDateTime)
-    monthly_amount_cents: Mapped[int | None] = mapped_column(Integer)  # what this location pays per month
+    monthly_amount_cents: Mapped[int | None] = mapped_column(Integer)  # what this location pays, per month (a year / 12)
+    billing_interval: Mapped[str | None] = mapped_column(String(8))  # month | year: the plan of its Stripe subscription
     billing_currency: Mapped[str | None] = mapped_column(String(3))
     kiosk_destinations_json: Mapped[list[str]] = mapped_column(JSON, default=lambda: list(DEFAULT_DESTINATIONS))
     flag_threshold_count: Mapped[int] = mapped_column(Integer, default=3)  # sign-outs per day

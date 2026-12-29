@@ -18,6 +18,7 @@ from ..core.deps import get_location, get_organization, require_fleet, require_s
 from ..models import OrganizationBoard, Payment, PaymentMethod, PaymentSource, PaymentStatus, Role, School, User
 from ..schemas import ManualPaymentCreate, PaymentOut, PaymentPage
 from ..services import stripe_gateway
+from ..services.billing_policy import price_list
 from ..services.csv_export import csv_response
 from ..services.directory import money
 from ..services.payments import outstanding, received_between, refresh_paid_until, sync_from_stripe
@@ -109,8 +110,7 @@ async def payment_summary(
         "outstanding": [m.model_dump() for m in money(await outstanding(db, *conds))],
         "months": series,
         "stripe_configured": stripe_gateway.configured(),
-        "currency": get_settings().billing_currency.lower(),
-        "price_cents": get_settings().school_monthly_price_cents,
+        "prices": price_list(),
     }
 
 

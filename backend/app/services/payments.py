@@ -119,19 +119,28 @@ def _period_end(sub: dict) -> datetime | None:
     return _ts(max(ends)) if ends else None
 
 
-def _monthly_amount(sub: dict) -> tuple[int | None, str | None]:
-    total, currency = 0.0, sub.get("currency")
+def _plan(sub: dict) -> tuple[int | None, str | None, str | None]:
+    """(cents per month, currency, "month" or "year") of a Stripe subscription."""
+    total, currency, plan = 0.0, sub.get("currency"), None
     items = (sub.get("items") or {}).get("data") or []
     for item in items:
         price = item.get("price") or {}
         amount = price.get("unit_amount")
         if amount is None:
-            return None, currency
+            return None, currency, None
         recurring = price.get("recurring") or {}
+        plan = recurring["interval"] if recurring.get("interval") in ("month", "year") else plan
         months = {"day": 1 / 30, "week": 7 / 30, "month": 1, "year": 12}.get(recurring.get("interval", "month"), 1)
         total += amount * (item.get("quantity") or 1) / (months * (recurring.get("interval_count") or 1))
         currency = price.get("currency") or currency
-    return (round(total) if items else None), currency
+    return (round(total) if items else None), currency, plan
+
+
+def _cancelled_at(sub: dict) -> datetime | None:
+    """When a subscription ended because the customer or the operator ended it, and not because payments failed."""
+    if sub.get("status") != "canceled" or (sub.get("cancellation_details") or {}).get("reason") != "cancellation_requested":
+        return None
+    return _ts(sub.get("ended_at") or sub.get("canceled_at")) or utcnow()
 
 
 def apply_subscription(school: School, sub: dict) -> bool:
@@ -142,12 +151,12 @@ def apply_subscription(school: School, sub: dict) -> bool:
         return False  # a late "cancelled" for an old subscription must not switch off its replacement
     school.stripe_subscription_id = sub.get("id") or current
     school.stripe_customer_id = object_id(sub.get("customer")) or school.stripe_customer_id
-    set_subscription_status(school, new_status)
+    set_subscription_status(school, new_status, cancelled_at=_cancelled_at(sub))
     school.subscription_current_period_end = _period_end(sub) or school.subscription_current_period_end
     school.cancel_at_period_end = bool(sub.get("cancel_at_period_end"))
-    amount, currency = _monthly_amount(sub)
+    amount, currency, plan = _plan(sub)
     if amount is not None:
-        school.monthly_amount_cents = amount
+        school.monthly_amount_cents, school.billing_interval = amount, plan
     if currency:
         school.billing_currency = currency.lower()
     return True
@@ -206,7 +215,8 @@ async def record_invoice(db: AsyncSession, inv: dict) -> Payment | None:
         paid = paid or due  # an invoice marked as paid outside Stripe reports 0 collected
         status = _refund_status(paid, row.amount_refunded_cents or 0)
     transitions = inv.get("status_transitions") or {}
-    period = (((inv.get("lines") or {}).get("data") or [{}])[0]).get("period") or {}
+    # Switching plans puts a credit for the old plan on the invoice first. What was bought is the line that lasts longest.
+    period = max((ln.get("period") or {} for ln in (inv.get("lines") or {}).get("data") or []), key=lambda p: p.get("end") or 0, default={})
     row.status = status
     row.amount_due_cents = due
     row.amount_paid_cents = paid
