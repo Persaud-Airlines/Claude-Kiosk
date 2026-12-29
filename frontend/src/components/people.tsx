@@ -75,7 +75,7 @@ export function PeopleTable({ people, manageable, onChanged }: { people: User[];
   const patch = (u: User, json: object) => api(`/api/v1/users/${u.id}`, { method: "PATCH", json }).then(onChanged);
   const p = pending?.person;
   return (
-    <div className="overflow-x-auto">
+    <div className="relative overflow-x-auto">
       {error && <div className="p-3"><ErrorNote error={error} /></div>}
       <table className="min-w-full divide-y divide-slate-100">
         <thead><tr><th className="th">Name</th><th className="th">Role</th><th className="th">Two-factor</th><th className="th">Last sign-in</th><th className="th"><span className="sr-only">Actions</span></th></tr></thead>

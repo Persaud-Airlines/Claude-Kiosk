@@ -37,7 +37,7 @@ from ..schemas import (
 from ..services.csv_export import csv_response
 from ..services.events import EventRejected, broadcast_event, record_event
 from ..services.flagging import active_exemptions
-from ..services.locator import currently_out, latest_events, roll_call, student_timeline
+from ..services.locator import currently_out, emergency_started_at, latest_events, roll_call, student_timeline
 from ..services.students import clean_person_name, normalize_name
 from ..services.timeutil import format_local, local_day_bounds_utc
 
@@ -371,6 +371,7 @@ async def _locate(db: AsyncSession, school: School, st: Student) -> LocateResult
         last_event_local=format_local(latest.occurred_at_utc, school.timezone) if latest else None,
         homeroom_number=rooms[st.homeroom_classroom_id].room_number if st.homeroom_classroom_id in rooms else None,
         is_cross_room=bool(latest and latest.is_lockdown_cross_room),
+        before_emergency=bool(latest and (started := emergency_started_at(school)) and latest.occurred_at_utc < started),
         timeline=await _events_out(db, timeline),
     )
 

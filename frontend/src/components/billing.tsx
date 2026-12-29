@@ -51,7 +51,7 @@ export function PaymentsTable({ items, showOrganization, showLocation = true, op
   const [voiding, setVoiding] = useState<Payment | null>(null);
   if (!items.length) return <Empty title="No payments here yet">Card payments appear by themselves as soon as Stripe confirms them.</Empty>;
   return (
-    <div className="overflow-x-auto">
+    <div className="relative overflow-x-auto">
       <table className="min-w-full divide-y divide-slate-100">
         <thead>
           <tr>
@@ -177,7 +177,7 @@ export function MonthlyChart({ months, currency }: { months: { month: string; re
                       </span>
                     )}
                   </span>
-                  <span className={`h-6 pt-1.5 text-xs text-slate-500 ${i % 2 === rows.length % 2 ? "hidden sm:block" : ""}`}>{r.short}</span>
+                  <span className={`h-6 pt-1.5 text-xs text-slate-500 ${i % 2 === rows.length % 2 ? "invisible sm:visible" : ""}`}>{r.short}</span>
                 </button>
               ))}
             </div>
@@ -230,7 +230,7 @@ export function RecordPaymentModal({ organizationId, locationId, onClose, onSave
   };
   return (
     <Modal open onClose={onClose} title="Record a payment" wide>
-      <form onSubmit={submit} className="grid gap-4 sm:grid-cols-2">
+      <form onSubmit={submit} className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <p className="text-sm text-slate-600 sm:col-span-2">For money received outside Stripe. The locations count as paid until the last day below. Card payments are recorded automatically.</p>
         <Field label="Organization">
           <select className="input" required value={org} disabled={!!organizationId} onChange={(e) => { setOrg(e.target.value); setChosen(null); }}>
@@ -246,7 +246,7 @@ export function RecordPaymentModal({ organizationId, locationId, onClose, onSave
         <fieldset className="sm:col-span-2">
           <legend className="label">Locations it pays for</legend>
           {!org ? <p className="text-sm text-slate-500">Choose an organization first.</p> : !locations.data ? <p className="text-sm text-slate-500">Loading…</p> : locations.data.length === 0 ? <p className="text-sm text-slate-500">This organization has no locations yet.</p> : (
-            <div className="grid max-h-44 gap-1 overflow-y-auto rounded-lg border border-slate-200 p-2 sm:grid-cols-2">
+            <div className="grid grid-cols-1 max-h-44 gap-1 overflow-y-auto rounded-lg border border-slate-200 p-2 sm:grid-cols-2">
               {locations.data.map((l) => (
                 <label key={l.id} className="flex items-center gap-2 rounded px-2 py-1.5 text-sm hover:bg-slate-50">
                   <input type="checkbox" className="h-4 w-4" checked={ids.includes(l.id)} onChange={(e) => setChosen(e.target.checked ? [...ids, l.id] : ids.filter((x) => x !== l.id))} />

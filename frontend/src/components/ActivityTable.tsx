@@ -6,7 +6,7 @@ import { Empty } from "./ui";
 export function ActivityTable({ rows, tz, showAddress }: { rows: AuditEntry[]; tz?: string; showAddress?: boolean }) {
   if (!rows.length) return <Empty title="Nothing recorded yet" />;
   return (
-    <div className="overflow-x-auto">
+    <div className="relative overflow-x-auto">
       <table className="min-w-full divide-y divide-slate-100">
         <thead><tr><th className="th">When</th><th className="th">What</th><th className="th">Who</th>{showAddress && <th className="th">Address</th>}</tr></thead>
         <tbody className="divide-y divide-slate-50">

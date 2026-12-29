@@ -27,3 +27,5 @@ build-sim/
 backend/backups/
 backend/logs/
 frontend/*.tsbuildinfo
+backend/.wheels/
+frontend/dist-next/

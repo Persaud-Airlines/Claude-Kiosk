@@ -35,17 +35,13 @@ powershell -ExecutionPolicy Bypass -File deploy\windows\install.ps1 -PublicUrl h
 ```
 The script:
 1. checks Python, Node.js, Tesseract and BitLocker, and warns about anything missing,
-2. creates `backend\.venv` and installs the Python packages,
-3. creates `backend\.env` with freshly generated secrets (`scripts\init_env.py`),
-4. builds the staff portal (`frontend\dist`),
-5. turns off sleep and hibernation on AC power,
-6. registers two scheduled tasks that run as SYSTEM:
-   * **DE-TECH-TIVE Server**: starts at boot, restarts within a minute if it stops, and has no time limit,
-   * **DE-TECH-TIVE Backup**: every day at 02:15,
-7. starts the server and checks `http://127.0.0.1:8000/api/health`,
-8. asks for the **tunnel token** from the Cloudflare dashboard and installs the tunnel as a Windows service.
-
-Paste the tunnel token when asked. It is not stored in the repository. It is passed to `cloudflared service install` and then forgotten.
+2. downloads the Python packages and builds the portal (on an update, the old version keeps running meanwhile),
+3. on an update: backs up the database,
+4. stops the old server, switches to the new version and keeps `backend\.env` and all data (first install: creates `.env` with new secrets),
+5. restricts the program folder to SYSTEM, Administrators and you,
+6. registers two scheduled tasks that run as SYSTEM: **DE-TECH-TIVE Server** (starts with the PC, restarts if it stops) and **DE-TECH-TIVE Backup** (every night at 02:15),
+7. starts the server and checks that the **new** version answers,
+8. installs the Cloudflare Tunnel with the token you paste. An existing tunnel service is left alone; add `-ReplaceTunnel` to change its token.
 
 ### Choosing SQLite or PostgreSQL
 * **SQLite (default)**: a single file in `backend\data\detechtive.db`. Fine for one school or a pilot.
@@ -69,24 +65,27 @@ In the Cloudflare Zero Trust dashboard, the published route should read:
 
 If you set the tunnel up another way, run `cloudflared service install <TOKEN>` again. Kiosks and staff then reach the server through the tunnel, and **no inbound ports need to be opened** on the router or the Windows firewall.
 
-## 7. Configure the school
-1. **Platform Overview > Provision school** (SUPERSUDO): name, timezone, board, and principal login.
-2. **Classrooms**: add rooms, or create them when pairing a kiosk.
-3. **Students > Import CSV**: optional; unknown students are added automatically on their first scan.
-4. **School Settings**: destinations, flag thresholds, and the kiosk admin PIN.
-5. **Billing**: subscribe at $19.99/month (see section 9).
+## 7. First steps in the portal
+See [GUIDE.md](GUIDE.md): adding organizations, locations and kiosks, payments, and what to do when something is wrong.
 
 ## 8. Kiosks
-* Set the server address to `https://edu.detechtive.ca` on each kiosk: tap the gear icon on the Wi-Fi screen (or set `CONFIG_DT_DEFAULT_HOST_URL` before flashing).
-* Pair each kiosk: **Kiosks > Pair a kiosk**, then enter the `XXXX-XXXX` code shown on its screen.
+* Kiosks use `https://edu.detechtive.ca` unless you change it with the gear icon on their Wi-Fi screen.
+* Flash them with the `kiosk` build ([FIRMWARE.md](FIRMWARE.md)). The `kiosk-mock-camera` build always shows the sample card.
 
-## 9. Stripe ($19.99 / month per school)
-1. In Stripe, create a product with a **recurring $19.99 monthly** price. Put its `price_…` id in `backend\.env` as `STRIPE_PRICE_ID_SCHOOL_MONTHLY`, and set `STRIPE_SECRET_KEY`.
-2. Add a webhook endpoint `https://edu.detechtive.ca/api/v1/billing/webhook` for `checkout.session.completed`, `invoice.paid`, `invoice.payment_failed`, `customer.subscription.updated`, and `customer.subscription.deleted`. Put its signing secret in `STRIPE_WEBHOOK_SECRET`.
-3. Enable the Stripe **Customer Portal**.
-4. Restart the server so it reloads `.env`: `Stop-ScheduledTask "DE-TECH-TIVE Server"`, then `Start-ScheduledTask "DE-TECH-TIVE Server"`.
+## 9. Card payments (Stripe)
+1. In Stripe, open **Developers > API keys** and copy the secret key. Start with a test key (`sk_test_…`) if you want to try it without real money.
+2. On the server PC, in an Administrator PowerShell:
+   ```powershell
+   cd C:\DeTechtive\backend
+   .\.venv\Scripts\python scripts\stripe_setup.py
+   powershell -ExecutionPolicy Bypass -File ..\deploy\windows\restart.ps1
+   ```
+   It asks for the key and the currency, shows what it will do, and then creates the monthly price, the webhook with the right notifications and the customer page, and writes `backend\.env`. Running it again creates nothing twice.
+3. The warning "Card payments are off" disappears from your overview. Subscribe a test location to see a payment arrive.
 
-A school whose payment is past due still gets sign-ins, the emergency locator and the roll-call. Only the portal shows a banner.
+To switch from test to live, remove the `STRIPE_…` values from `backend\.env` and run the script again with the live key.
+
+Without Stripe you can still record payments yourself, so schools keep working.
 
 ## 10. Security checklist
 * **BitLocker on** for the system drive (Settings > Privacy & security > Device encryption). Pro edition has a full BitLocker option under Control Panel > BitLocker Drive Encryption.
@@ -99,13 +98,13 @@ A school whose payment is past due still gets sign-ins, the emergency locator an
 | Task | How |
 |---|---|
 | Logs | `backend\logs\` |
-| Backups | Nightly at 02:15 to `backend\backups\` (30 days kept). Run one now: `python scripts\backup.py` from `backend` with the venv active, or `Start-ScheduledTask "DE-TECH-TIVE Backup"` |
-| Restore | Stop the server task, then copy a backup over `backend\data\detechtive.db` (gunzip the `.db.gz` first). Start the server task again. |
-| Restart the server | `Stop-ScheduledTask "DE-TECH-TIVE Server"`, then `Start-ScheduledTask "DE-TECH-TIVE Server"` (both in an Administrator PowerShell) |
-| Update to a new version | `git pull`, then run `install.ps1` again (it reuses `.env` and the data) |
+| Backups | Nightly at 02:15 to `backend\backups\` (30 days kept). Run one now: `Start-ScheduledTask "DE-TECH-TIVE Backup"` |
+| **Second backup** | A backup on the same disk does not survive the disk. Set `BACKUP_COPY_DIR=E:\EduSafe` in `backend\.env` (an encrypted USB drive). Also keep a copy of `backend\.env` in a password manager: without its key, medical notes in a backup cannot be read |
+| Restore | Stop the server task, unpack the `.db.gz` (7-Zip) and copy it over `backend\data\detechtive.db`, delete `detechtive.db-wal` and `detechtive.db-shm` next to it, then run `restart.ps1` |
+| Restart the server (after changing `.env`) | `powershell -ExecutionPolicy Bypass -File deploy\windows\restart.ps1` as Administrator |
+| Update to a new version | `git pull`, then `powershell -ExecutionPolicy Bypass -File deploy\windows\install.ps1`. Kiosks are without a server for well under a minute and keep sign-ins until it is back |
+| Lost operator password | `cd backend; .\.venv\Scripts\python scripts\operator_access.py` |
 | Remove the services | `powershell -ExecutionPolicy Bypass -File deploy\windows\uninstall.ps1` (keeps your data) |
-
-Run `install.ps1` again after an update. It reinstalls the Python packages and rebuilds the portal, and it leaves your `.env` and data alone.
 
 ## 12. Developing on Windows (without the service)
 ```powershell
@@ -116,7 +115,7 @@ cd C:\DeTechtive\backend
 
 ## Scaling
 * The realtime feed and rate limiter run inside one server process, so keep **one** worker (the scheduled task does this).
-* A single PC handles many schools. OCR runs two scans at a time by default. For a whole board, use a separate PC for the server and the database, and see `docs/SECURITY.md` ("Scaling out").
+* A single PC handles many schools. Reading cards is what needs processor power: about 7 per second on 4 cores. For a whole board, use a separate PC for the server and the database, and see `docs/SECURITY.md` ("Scaling out").
 
 ## 13. Google sign-in (staff)
 Schools can sign staff in with Google. Only accounts that a principal has already added are accepted, and only from the school's allowed email domains.
@@ -128,7 +127,7 @@ Schools can sign staff in with Google. Only accounts that a principal has alread
    GOOGLE_CLIENT_ID=...apps.googleusercontent.com
    GOOGLE_CLIENT_SECRET=...
    ```
-4. Restart the server task.
+4. Run `restart.ps1`. The Google button appears on the sign-in page.
 5. For each school, set **School Settings → Google sign-in email domains** (for example `lakeview.edu.ca`).
 
 The platform operator (you) always signs in with a password and an authenticator app. Google sign-in is not offered for that account.
@@ -143,7 +142,7 @@ Everything is served from `https://edu.detechtive.ca`:
 | `/api` | API used by the portal and the kiosks |
 
 ## 15. Records, grace period and emergencies
-* **Records** (sign-ins, flags, audit entries) are erased after 90 days, or 180 days if the school chooses. Set this in School Settings.
-* **Unpaid schools:** kiosks become unavailable 7 days after a subscription lapses. Lockdown and fire emergencies keep working in every state, so a school never loses its emergency sign-in because of billing. A new school also gets 7 days to subscribe.
+* **Records** (sign-ins, flags, commands, audit entries) are erased after 90 days, or 180 days if the school chooses. Set this in School Settings.
+* **Unpaid schools:** kiosks become unavailable 7 days after a subscription or a recorded payment ends. When you update from a version without this rule, every unpaid school gets its 7 days from the moment of the update. Lockdown and fire emergencies keep working in every state, so a school never loses its emergency sign-in because of billing. A new school also gets 7 days to subscribe.
 * **Emergencies:** lockdown and fire put every kiosk in the school into sign-in-only mode. Start and end them on the Emergency Locator page.
-* **Deleting** a classroom or a school is permanent. You must type the name exactly and re-enter your password. The deletion is recorded in the audit log.
+* **Deleting** a classroom, a school or an organization is permanent. You must type the name exactly and re-enter your password. The deletion is recorded in the audit log.

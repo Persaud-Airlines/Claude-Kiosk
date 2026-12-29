@@ -41,7 +41,7 @@ export default function StudentsPage() {
       />
       <input className="input mb-4 max-w-sm" placeholder="Filter by name or number…" value={q} onChange={(e) => setQ(e.target.value)} />
       {!students ? <Spinner /> : (
-        <div className="card overflow-x-auto">
+        <div className="card relative overflow-x-auto">
           <table className="min-w-full divide-y divide-slate-100">
             <thead><tr><th className="th">Name</th><th className="th">Student #</th><th className="th">Homeroom</th><th className="th">Grade</th><th className="th" /></tr></thead>
             <tbody className="divide-y divide-slate-50">

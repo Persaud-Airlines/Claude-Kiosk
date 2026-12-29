@@ -31,6 +31,7 @@ from ..models import (
     User,
 )
 from ..schemas import CommandOut, KioskDeviceOut
+from .timeutil import emergency_of
 
 ACTIVE = (CommandStatus.PENDING, CommandStatus.DELIVERED)
 # A restart ordered now must not fire hours later in the middle of a class. A reset has to reach the kiosk eventually.
@@ -46,10 +47,6 @@ REQUESTED_BY = {
     Role.SCHOOL_ADMIN: "School",
 }
 COMMANDS_SINCE_FIRMWARE = "1.1.0"
-
-
-def emergency_of(school: School) -> str:
-    return "LOCKDOWN" if school.lockdown_active else "FIRE" if school.fire_active else "NONE"
 
 
 def is_online(device: KioskDevice) -> bool:

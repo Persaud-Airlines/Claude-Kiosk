@@ -27,7 +27,7 @@ class Settings(BaseSettings):
     serve_frontend_dist: str | None = "../frontend/dist"  # serve built SPA if it exists
 
     # --- Database --------------------------------------------------------------------
-    # Set USE_SQLITE=true for the 60-second Mac Mini quickstart.
+    # Set USE_SQLITE=true for the single-file database (the default).
     use_sqlite: bool = True
     sqlite_path: str = "data/detechtive.db"  # relative paths are resolved against the backend folder
     database_url: str = "postgresql+asyncpg://detechtive:detechtive@localhost:5432/detechtive"
@@ -65,6 +65,7 @@ class Settings(BaseSettings):
     flag_scan_interval_seconds: int = 60
     # Records that belong to no school. Never longer than 180 days, whatever an older .env says.
     data_retention_days: int = 90
+    backup_copy_dir: str | None = None  # second place for the nightly backup, e.g. an encrypted USB drive
     # Google sign-in (staff only). Create an OAuth "Web application" client in Google Cloud Console and add
     # {PUBLIC_BASE_URL}/api/v1/auth/google/callback as an authorized redirect URI.
     google_client_id: str | None = None

@@ -47,7 +47,7 @@ function EntryBadges({ e }: { e: HallEvent }) {
 export function EventFeed({ events, tz, showRoom = true, showStudent = true, showDate = false }: { events: HallEvent[]; tz?: string; showRoom?: boolean; showStudent?: boolean; showDate?: boolean }) {
   if (!events.length) return <Empty title="No activity yet today" />;
   return (
-    <div className="overflow-x-auto">
+    <div className="relative overflow-x-auto">
       <table className="min-w-full divide-y divide-slate-100">
         <thead>
           <tr>

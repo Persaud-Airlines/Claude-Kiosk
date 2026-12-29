@@ -23,6 +23,10 @@ FALLBACK_POSIX = {
 }
 
 
+def emergency_of(school) -> str:
+    return "LOCKDOWN" if school.lockdown_active else "FIRE" if school.fire_active else "NONE"
+
+
 def is_valid_timezone(name: str) -> bool:
     try:
         ZoneInfo(name)

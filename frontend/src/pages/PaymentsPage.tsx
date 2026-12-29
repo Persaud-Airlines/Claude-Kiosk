@@ -82,8 +82,8 @@ export default function PaymentsPage() {
 
       <LoadState data={sum.data} error={sum.error} onRetry={sum.reload} />
       {sum.data && (
-        <div className="mb-6 grid gap-3 lg:grid-cols-[16rem_minmax(0,1fr)]">
-          <div className="grid gap-3 sm:grid-cols-3 lg:grid-cols-1">
+        <div className="mb-6 grid grid-cols-1 gap-3 lg:grid-cols-[16rem_minmax(0,1fr)]">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3 lg:grid-cols-1">
             <Stat label="Received this month" value={<span className="text-2xl">{formatMoneyList(sum.data.received_this_month)}</span>} />
             <Stat label="Last 12 months" value={<span className="text-2xl">{formatMoneyList(Object.entries(yearTotal).map(([currency, amount_cents]) => ({ currency, amount_cents })))}</span>} />
             <Stat label="Owed" tone={sum.data.outstanding.length ? "red" : "slate"} value={<span className="text-2xl">{formatMoneyList(sum.data.outstanding)}</span>} />

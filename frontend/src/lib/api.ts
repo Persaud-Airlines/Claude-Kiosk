@@ -212,6 +212,7 @@ export interface LocateResult {
   last_event_local: string | null;
   homeroom_number: string | null;
   is_cross_room: boolean;
+  before_emergency: boolean;
   timeline: HallEvent[];
 }
 

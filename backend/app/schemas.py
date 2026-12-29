@@ -518,6 +518,7 @@ class LocateResult(BaseModel):
     last_event_local: str | None
     homeroom_number: str | None
     is_cross_room: bool
+    before_emergency: bool = False  # an emergency is active and the student has not signed in since it started
     timeline: list[EventOut]
 
 

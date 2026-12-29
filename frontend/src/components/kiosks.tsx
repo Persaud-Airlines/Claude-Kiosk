@@ -94,7 +94,7 @@ export function KioskRow({ k, rooms, emergency, onChanged, place, onHistory }: {
 
   return (
     <div className="flex items-start gap-3 py-3">
-      <div className="grid min-w-0 flex-1 gap-x-4 gap-y-1 sm:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_minmax(0,1fr)]">
+      <div className="grid grid-cols-1 min-w-0 flex-1 gap-x-4 gap-y-1 sm:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)_minmax(0,1fr)]">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <button className="truncate text-left font-semibold text-slate-900 hover:underline" onClick={() => setDialog("details")}>{kioskTitle(k)}</button>

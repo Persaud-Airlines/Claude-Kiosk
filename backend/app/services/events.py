@@ -166,7 +166,7 @@ async def record_event(
         occurred_at_utc=occurred_at,
         was_offline_queued=offline,
         is_lockdown_cross_room=cross,
-        during_lockdown=school.lockdown_active,
+        during_lockdown=school.lockdown_active or school.fire_active,  # any emergency
         notes="; ".join(note_parts)[:500] or None,
     )
     db.add(event)

@@ -28,10 +28,14 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
+      - run: sudo apt-get update && sudo apt-get install -y tesseract-ocr
       - run: pip install -r requirements.txt
-      - name: Alembic migrations apply cleanly on PostgreSQL
-        env: { USE_SQLITE: "false", DATABASE_URL: "postgresql+asyncpg://detechtive:detechtive@localhost:5432/detechtive" }
-        run: python -m alembic upgrade head
+      - name: The server starts with only the production requirements
+        run: python -c "import app.main"
+      - run: pip install -r requirements-dev.txt
+      - name: Test suite on PostgreSQL
+        env: { TEST_DATABASE_URL: "postgresql+asyncpg://detechtive:detechtive@localhost:5432/detechtive" }
+        run: python -m pytest -q
 
   frontend:
     runs-on: ubuntu-24.04
@@ -112,3 +116,67 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@v4
         with: { name: kiosk-screens-windows, path: sim-out }
+
+  # The real installation on a real Windows machine: install, sign in, update, restart, uninstall.
+  windows-install:
+    runs-on: windows-2022
+    defaults: { run: { shell: powershell } }  # Windows PowerShell 5.1, the one on a normal PC
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - uses: actions/setup-node@v4
+        with: { node-version: "20" }
+      - name: Install from scratch
+        run: powershell -ExecutionPolicy Bypass -File deploy\windows\install.ps1 -PublicUrl https://edusafe-ci.example.com -SkipTunnel
+      - name: Sign in with the generated password and add data
+        run: |
+          $ErrorActionPreference = "Stop"
+          $api = "http://127.0.0.1:8000"
+          $file = Get-Content backend\data\INITIAL_ADMIN_PASSWORD.txt
+          $email = ($file | Select-String "^email: (.+)").Matches[0].Groups[1].Value
+          $pw = ($file | Select-String "^password: (.+)").Matches[0].Groups[1].Value
+          $login = Invoke-RestMethod "$api/api/v1/auth/login" -Method Post -ContentType "application/json" -Body (@{ email = $email; password = $pw } | ConvertTo-Json)
+          $h = @{ Authorization = "Bearer $($login.access_token)" }
+          $org = Invoke-RestMethod "$api/api/v1/organizations" -Method Post -Headers $h -ContentType "application/json" -Body '{"name":"CI Board"}'
+          $loc = Invoke-RestMethod "$api/api/v1/organizations/$($org.id)/locations" -Method Post -Headers $h -ContentType "application/json" -Body '{"name":"CI School"}'
+          if ($loc.billing.state -ne "GRACE") { throw "unexpected billing state $($loc.billing.state)" }
+          foreach ($page in "/", "/app/login", "/app/admin/payments") {
+            if ((Invoke-WebRequest "$api$page" -UseBasicParsing).StatusCode -ne 200) { throw "$page does not load" }
+          }
+          (Get-CimInstance Win32_Process -Filter "Name='python.exe'" | Where-Object CommandLine -like "*uvicorn*").ProcessId | Out-File first-pid.txt
+      - name: Update over the running installation
+        run: powershell -ExecutionPolicy Bypass -File deploy\windows\install.ps1 -SkipTunnel
+      - name: The data survived, a backup exists, and the old process is gone
+        run: |
+          $ErrorActionPreference = "Stop"
+          $names = & backend\.venv\Scripts\python.exe -c "import sqlite3; print([r[0] for r in sqlite3.connect('backend/data/detechtive.db').execute('select name from schools')])"
+          if ($names -notlike "*CI School*") { throw "data lost: $names" }
+          if (-not (Get-ChildItem backend\backups\*.db.gz)) { throw "no backup was made before the update" }
+          $old = Get-Content first-pid.txt | Where-Object { $_ }
+          foreach ($id in $old) { if (Get-Process -Id $id -ErrorAction SilentlyContinue | Where-Object ProcessName -eq "python") { throw "the old server process $id is still running" } }
+          $env = Get-Content backend\.env -Raw
+          if ($env -notmatch "PUBLIC_BASE_URL=https://edusafe-ci.example.com") { throw "the settings were not kept" }
+          $other = (icacls .) -join "`n"
+          if ($other -match "Authenticated Users|BUILTIN\\Users") { throw "other users of the PC can still reach the program folder: $other" }
+      - name: Operator tool, nightly backup, restart
+        run: |
+          $ErrorActionPreference = "Stop"
+          Push-Location backend
+          $out = & .\.venv\Scripts\python.exe scripts\operator_access.py admin@detechtive.local
+          if (($out -join " ") -notmatch "https://edusafe-ci.example.com/app/set-password#token=") { throw "no link: $out" }
+          Pop-Location
+          $before = (Get-ChildItem backend\backups\*.db.gz).Count
+          Start-ScheduledTask "DE-TECH-TIVE Backup"
+          for ($i = 0; $i -lt 40 -and (Get-ChildItem backend\backups\*.db.gz).Count -le $before; $i++) { Start-Sleep 1 }
+          if ((Get-ChildItem backend\backups\*.db.gz).Count -le $before) { throw "the nightly backup task did not write a backup" }
+          powershell -ExecutionPolicy Bypass -File deploy\windows\restart.ps1
+          if ($LASTEXITCODE -ne 0) { throw "restart failed" }
+      - name: Uninstall keeps the data
+        run: |
+          powershell -ExecutionPolicy Bypass -File deploy\windows\uninstall.ps1
+          if (Get-ScheduledTask "DE-TECH-TIVE*" -ErrorAction SilentlyContinue) { throw "tasks were left behind" }
+          if (-not (Test-Path backend\data\detechtive.db)) { throw "uninstalling removed the data" }
+      - name: Server log
+        if: always()
+        run: Get-ChildItem backend\logs -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "== $($_.Name)"; Get-Content $_.FullName -Tail 40 }

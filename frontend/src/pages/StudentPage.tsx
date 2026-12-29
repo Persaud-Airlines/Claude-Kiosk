@@ -55,7 +55,7 @@ export default function StudentPage() {
       </div>
       <LocateCard r={loc} tz={school?.timezone} />
 
-      <div className="mt-6 grid gap-6 lg:grid-cols-2">
+      <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-2">
         <section className="card">
           <div className="flex items-center justify-between border-b border-slate-100 px-4 py-3">
             <h2 className="font-bold">Approved accommodations</h2>

@@ -15,7 +15,7 @@ export function LocationsTable({ items, showOrganization, empty }: { items: Loca
   const nav = useNavigate();
   if (!items.length) return <>{empty ?? <Empty title="No locations yet" />}</>;
   return (
-    <div className="overflow-x-auto">
+    <div className="relative overflow-x-auto">
       <table className="min-w-full divide-y divide-slate-100">
         <thead><tr><th className="th">Location</th>{showOrganization && <th className="th">Organization</th>}<th className="th">Billing</th><th className="th">Kiosks online</th><th className="th">Rooms</th><th className="th text-right">Per month</th><th className="th" /></tr></thead>
         <tbody className="divide-y divide-slate-50">
@@ -60,7 +60,7 @@ export function AddLocationModal({ organizationId, onClose, onSaved }: { organiz
   };
   return (
     <Modal open onClose={onClose} title="Add a location" wide>
-      <form onSubmit={submit} className="grid gap-4 sm:grid-cols-2">
+      <form onSubmit={submit} className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <Field label="School name" className="sm:col-span-2"><input className="input" autoFocus required minLength={2} maxLength={200} value={f.name} onChange={set("name")} /></Field>
         <Field label="Address"><input className="input" maxLength={400} value={f.address} onChange={set("address")} /></Field>
         <Field label="Timezone"><select className="input" value={f.timezone} onChange={set("timezone")}>{(zones.data ?? [f.timezone]).map((z) => <option key={z}>{z}</option>)}</select></Field>
@@ -122,7 +122,7 @@ export function RoomsAndKiosks({ d, reload, onHistory }: { d: LocationDetail; re
         ) : (
           <ul className="divide-y divide-slate-100">
             {rooms.map((r) => (
-              <li key={r.id} className="grid gap-x-4 px-4 lg:grid-cols-[11rem_minmax(0,1fr)]">
+              <li key={r.id} className="grid grid-cols-1 gap-x-4 px-4 lg:grid-cols-[11rem_minmax(0,1fr)]">
                 <div className="pt-3 lg:py-3">
                   <div className="font-bold text-slate-900">{roomLabel(r.room_number)}</div>
                   {r.room_name && <div className="text-xs text-slate-500">{r.room_name}</div>}

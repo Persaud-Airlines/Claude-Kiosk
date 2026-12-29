@@ -48,7 +48,7 @@ export default function SettingsPage() {
       <PageHeader title="School settings" actions={<button className="btn-primary"><Save className="h-4 w-4" /> Save changes</button>} />
       <section className="card space-y-4 p-5">
         <h2 className="font-bold">School</h2>
-        <div className="grid gap-4 sm:grid-cols-2">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
           <div><label className="label">Name</label><input className="input" value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></div>
           <div><label className="label">Timezone (kiosk LOCAL clock)</label><select className="input" value={f.timezone} onChange={(e) => setF({ ...f, timezone: e.target.value })}>{zones.map((z) => <option key={z}>{z}</option>)}</select></div>
         </div>
@@ -75,14 +75,14 @@ export default function SettingsPage() {
         )}
         <p className="text-xs text-slate-500">Built-in kiosk icons: Washroom, Office, Library, Guidance, Water, Other (others use a generic icon).</p>
       </section>
-      <section className="card grid gap-4 p-5 sm:grid-cols-3">
+      <section className="card grid grid-cols-1 gap-4 p-5 sm:grid-cols-3">
         <h2 className="font-bold sm:col-span-3">Flag thresholds</h2>
         <div><label className="label">Max sign-outs / day</label><input type="number" min={0} max={50} className="input" value={f.day} onChange={(e) => setF({ ...f, day: +e.target.value })} /></div>
         <div><label className="label">Max sign-outs / week</label><input type="number" min={0} max={200} className="input" value={f.week} onChange={(e) => setF({ ...f, week: +e.target.value })} /></div>
         <div><label className="label">Max minutes out</label><input type="number" min={1} max={240} className="input" value={f.minutes} onChange={(e) => setF({ ...f, minutes: +e.target.value })} /></div>
         <p className="text-xs text-slate-500 sm:col-span-3">A flag is raised when a student exceeds a limit. Set a count to 0 to disable it.</p>
       </section>
-      <section className="card grid gap-4 p-5 sm:grid-cols-2">
+      <section className="card grid grid-cols-1 gap-4 p-5 sm:grid-cols-2">
         <h2 className="font-bold sm:col-span-2">Records and Google sign-in</h2>
         <div>
           <label className="label">Keep sign-in records for</label>

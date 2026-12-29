@@ -58,7 +58,7 @@ export default function ClassroomPage() {
           </>
         }
       />
-      <div className="grid gap-6 xl:grid-cols-5">
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-5">
         <section className="card xl:col-span-2">
           <h2 className="border-b border-slate-100 px-4 py-3 font-bold">Out of this room now ({out.length})</h2>
           <OutNowList items={out} tz={school?.timezone} showRoom={false} />

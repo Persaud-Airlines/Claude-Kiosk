@@ -111,7 +111,7 @@ export function EditOrganizationModal({ o, operator, onClose, onSaved }: { o: Or
   };
   return (
     <Modal open onClose={onClose} title="Edit organization" wide>
-      <form onSubmit={submit} className="grid gap-4 sm:grid-cols-2">
+      <form onSubmit={submit} className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <Field label="Name" className="sm:col-span-2"><input className="input" required minLength={2} maxLength={200} value={f.name} onChange={set("name")} /></Field>
         <Field label="Contact person"><input className="input" maxLength={200} value={f.contact_name} onChange={set("contact_name")} /></Field>
         <Field label="Contact email"><input className="input" type="email" value={f.contact_email} onChange={set("contact_email")} /></Field>

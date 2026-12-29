@@ -4,6 +4,7 @@ import { AlertTriangle, ArrowRightLeft, CheckCircle2, HelpCircle, MapPin, Search
 import { Empty, ErrorNote, EventBadge, PageHeader } from "../components/ui";
 import { api, ApiError, type LocateResult } from "../lib/api";
 import { useAuth } from "../lib/auth";
+import { formatDate, roomLabel } from "../lib/format";
 import { formatTime, formatUtc, useLiveFeed } from "../lib/live";
 
 interface RollStudent {
@@ -17,7 +18,7 @@ interface RollStudent {
   is_cross_room?: boolean;
 }
 interface RollCall {
-  lockdown_active: boolean;
+  emergency: "NONE" | "LOCKDOWN" | "FIRE";
   window_start_utc: string;
   total_students: number;
   accounted_count: number;
@@ -125,8 +126,8 @@ export default function LockdownPage() {
         <section className="mt-8">
           <div className="mb-3 flex flex-wrap items-end justify-between gap-2">
             <div>
-              <h2 className="text-lg font-bold text-slate-900">{roll.lockdown_active ? "Lockdown Roll-Call" : "Today's Roll-Call"}</h2>
-              <p className="text-xs text-slate-500">Counting sign-ins since {formatTime(roll.window_start_utc, tz)} ({formatUtc(roll.window_start_utc)})</p>
+              <h2 className="text-lg font-bold text-slate-900">{roll.emergency === "LOCKDOWN" ? "Lockdown roll-call" : roll.emergency === "FIRE" ? "Fire roll-call" : "Today's sign-ins"}</h2>
+              <p className="text-xs text-slate-500">{roll.emergency === "NONE" ? "Everyone who signed in today." : "Only sign-ins after the emergency started count, "}{roll.emergency !== "NONE" && <>at {formatTime(roll.window_start_utc, tz)} ({formatUtc(roll.window_start_utc)}).</>}</p>
             </div>
             <div className="flex gap-2 text-sm">
               <span className="badge bg-emerald-100 px-3 py-1 text-emerald-800"><CheckCircle2 className="h-4 w-4" /> {roll.accounted_count} accounted</span>
@@ -134,11 +135,11 @@ export default function LockdownPage() {
               <span className="badge bg-red-100 px-3 py-1 text-red-800"><HelpCircle className="h-4 w-4" /> {roll.unaccounted_count} unknown</span>
             </div>
           </div>
-          <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
             {roll.rooms.map((room) => (
               <div key={room.classroom_id} className="card">
                 <div className="flex items-center justify-between border-b border-slate-100 px-4 py-2">
-                  <Link to={`/classrooms/${room.classroom_id}`} className="font-bold hover:underline">Room {room.room_number}</Link>
+                  <Link to={`/classrooms/${room.classroom_id}`} className="font-bold hover:underline">{roomLabel(room.room_number)}</Link>
                   <span className="text-xs text-slate-500">{room.room_name} · {room.students.length}</span>
                 </div>
                 <ul className="max-h-56 divide-y divide-slate-50 overflow-y-auto">
@@ -153,7 +154,7 @@ export default function LockdownPage() {
               </div>
             ))}
           </div>
-          <div className="mt-4 grid gap-3 md:grid-cols-2">
+          <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
             <RollList title="Signed out (not yet back)" tone="amber" items={roll.out_of_room} detail={(s) => `→ ${s.destination ?? "?"} from Room ${s.room_number ?? "?"}`} />
             <RollList title="Not checked in" tone="red" items={roll.unaccounted} detail={(s) => (s.homeroom ? `Homeroom ${s.homeroom}` : "")} />
           </div>
@@ -180,7 +181,7 @@ function RollList({ title, items, tone, detail }: { title: string; items: RollSt
 }
 
 export function LocateCard({ r, tz }: { r: LocateResult; tz?: string }) {
-  const tone = r.state === "IN_ROOM" ? "border-emerald-400 bg-emerald-50" : r.state === "OUT" ? "border-amber-400 bg-amber-50" : "border-slate-300 bg-slate-50";
+  const tone = r.before_emergency ? "border-red-400 bg-red-50" : r.state === "IN_ROOM" ? "border-emerald-400 bg-emerald-50" : r.state === "OUT" ? "border-amber-400 bg-amber-50" : "border-slate-300 bg-slate-50";
   return (
     <div className={`card border-2 ${tone} p-5`}>
       <div className="flex flex-wrap items-start justify-between gap-4">
@@ -192,13 +193,13 @@ export function LocateCard({ r, tz }: { r: LocateResult; tz?: string }) {
         </div>
         {r.is_cross_room && <span className="badge bg-amber-200 px-3 py-1 text-amber-900"><AlertTriangle className="h-4 w-4" /> Not in homeroom</span>}
       </div>
-      <div className="mt-4 grid gap-4 sm:grid-cols-2">
+      <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
         <div>
-          <div className="label">Current confirmed location</div>
+          <div className="label">{r.before_emergency ? "Last known location" : "Current confirmed location"}</div>
           <div className="flex items-center gap-2 text-2xl font-bold text-slate-900">
             <MapPin className="h-6 w-6 text-red-600" />
-            {r.state === "IN_ROOM" && <>Room {r.current_room_number}{r.current_room_name && <span className="text-base font-medium text-slate-500">({r.current_room_name})</span>}</>}
-            {r.state === "OUT" && <>Out → {r.destination} <span className="text-base font-medium text-slate-500">(left Room {r.current_room_number})</span></>}
+            {r.state === "IN_ROOM" && <>{roomLabel(r.current_room_number ?? "?")}{r.current_room_name && <span className="text-base font-medium text-slate-500">({r.current_room_name})</span>}</>}
+            {r.state === "OUT" && <>Out → {r.destination} <span className="text-base font-medium text-slate-500">(left {roomLabel(r.current_room_number ?? "?").replace("Room", "room")})</span></>}
             {r.state === "NO_ACTIVITY" && <span className="text-slate-500">No kiosk activity today</span>}
           </div>
         </div>
@@ -211,24 +212,46 @@ export function LocateCard({ r, tz }: { r: LocateResult; tz?: string }) {
           ) : <div className="text-slate-500">—</div>}
         </div>
       </div>
-      {r.timeline.length > 0 && (
-        <div className="mt-4">
-          <div className="label">Movement timeline</div>
-          <ol className="relative ml-2 border-l-2 border-slate-200">
-            {r.timeline.slice(0, 12).map((e) => (
-              <li key={e.id} className="mb-2 ml-4">
-                <span className={`absolute -left-[7px] mt-1.5 h-3 w-3 rounded-full ${e.event_type === "SIGN_IN" ? "bg-teal-500" : "bg-orange-500"}`} />
-                <div className="flex flex-wrap items-center gap-2 text-sm">
-                  <span className="font-mono tabular-nums text-slate-600">{formatTime(e.occurred_at_utc, tz)}</span>
-                  <EventBadge type={e.event_type} />
-                  <span>Room {e.room_number}{e.destination && <> → {e.destination}</>}</span>
-                  {e.is_lockdown_cross_room && <span className="badge bg-amber-100 text-amber-800">cross-room</span>}
-                </div>
-              </li>
-            ))}
-          </ol>
-        </div>
+      {r.before_emergency && (
+        <p className="mt-4 flex items-start gap-2 rounded-lg bg-red-100 px-3 py-2 text-sm font-semibold text-red-900"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" /> Not signed in since the emergency started. This is where the student was before it, not where they are now.</p>
       )}
+      <Movements events={r.timeline} tz={tz} />
     </div>
+  );
+}
+
+const dayKey = (iso: string | number, tz?: string) => new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(iso));
+
+/** Today's movements. Earlier ones are folded away and always carry their date: in an emergency nobody may mistake
+ *  yesterday's "signed in to Room 204" for where a student is now. */
+function Movements({ events, tz }: { events: LocateResult["timeline"]; tz?: string }) {
+  const today = dayKey(Date.now(), tz);
+  const now = events.filter((e) => dayKey(e.occurred_at_utc, tz) === today);
+  const earlier = events.filter((e) => dayKey(e.occurred_at_utc, tz) !== today);
+  const list = (items: typeof events, old: boolean) => (
+    <ol className="relative ml-2 border-l-2 border-slate-200">
+      {items.map((e) => (
+        <li key={e.id} className="mb-2 ml-4">
+          <span className={`absolute -left-[7px] mt-1.5 h-3 w-3 rounded-full ${old ? "bg-slate-300" : e.event_type === "SIGN_IN" ? "bg-teal-500" : "bg-orange-500"}`} />
+          <div className="flex flex-wrap items-center gap-2 text-sm">
+            <span className="tabular-nums text-slate-600">{old && <b>{formatDate(e.occurred_at_utc, tz)}, </b>}{formatTime(e.occurred_at_utc, tz)}</span>
+            <EventBadge type={e.event_type} />
+            <span>{roomLabel(e.room_number ?? "?")}{e.destination && <> → {e.destination}</>}</span>
+            {e.is_lockdown_cross_room && <span className="badge bg-amber-100 text-amber-800">cross-room</span>}
+          </div>
+        </li>
+      ))}
+    </ol>
+  );
+  return (
+    <>
+      {now.length > 0 && <div className="mt-4"><div className="label">Movements today</div>{list(now, false)}</div>}
+      {earlier.length > 0 && (
+        <details className="mt-4 text-sm">
+          <summary className="cursor-pointer font-semibold text-slate-600">Earlier days, not today ({earlier.length})</summary>
+          <div className="mt-3">{list(earlier.slice(0, 20), true)}</div>
+        </details>
+      )}
+    </>
   );
 }

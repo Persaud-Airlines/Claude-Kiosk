@@ -31,7 +31,7 @@ export default function ClassroomsPage() {
   return (
     <>
       <PageHeader title={shown === mine ? "My classrooms" : "Classrooms"} subtitle="Open a room to see who is out and to sign students in or out." actions={!admin && mine.length > 0 ? <button className="btn-secondary" onClick={() => setEveryRoom(!everyRoom)}>{everyRoom ? "Only my classrooms" : `All ${rooms.length} classrooms`}</button> : admin && <button className="btn-primary" onClick={() => setEditing("new")}><Plus className="h-4 w-4" /> Add classroom</button>} />
-      <div className="card overflow-x-auto">
+      <div className="card relative overflow-x-auto">
         <table className="min-w-full divide-y divide-slate-100">
           <thead><tr><th className="th">Room</th><th className="th">Name</th>{admin && <th className="th">Teacher</th>}<th className="th">Kiosk</th><th className="th">Out now</th><th className="th" /></tr></thead>
           <tbody className="divide-y divide-slate-50">

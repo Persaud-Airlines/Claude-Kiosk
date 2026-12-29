@@ -7,6 +7,10 @@
 Backups contain student data. They are written to backend\\backups (or BACKUP_DIR) and restricted to
 the owner / SYSTEM / Administrators. Keep that folder on an encrypted drive (BitLocker).
 
+Set BACKUP_COPY_DIR in backend/.env to keep a second copy somewhere else, such as an encrypted USB drive (E:\\EduSafe).
+Keep a copy of backend/.env itself in a password manager: without its FIELD_ENCRYPTION_KEY, accommodation notes and
+two-factor secrets in a backup cannot be read.
+
   python scripts/backup.py            # KEEP_DAYS (default 30) of backups are retained
 """
 from __future__ import annotations
@@ -75,13 +79,30 @@ def main() -> int:
         backup_postgres(s.database_url, target)
     restrict_to_owner(target)
     print(f"backup written: {target}")
+    remove_old(dest, keep_days)
 
+    second = s.backup_copy_dir
+    if not second:
+        return 0
+    # A backup on the same disk does not survive the disk. A missing second place is reported, but keeps the first.
+    try:
+        copy_to = Path(second)
+        copy_to.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(target, copy_to / target.name)
+        print(f"copied to: {copy_to / target.name}")
+        remove_old(copy_to, keep_days)
+    except OSError as exc:
+        print(f"WARNING: could not copy the backup to {second}: {exc}", file=sys.stderr)
+        return 2
+    return 0
+
+
+def remove_old(folder: Path, keep_days: int) -> None:
     cutoff = time.time() - keep_days * 86400
-    for old in dest.glob("detechtive-*"):
+    for old in folder.glob("detechtive-*"):
         if old.is_file() and old.stat().st_mtime < cutoff:
             old.unlink()
             print(f"removed old backup: {old.name}")
-    return 0
 
 
 if __name__ == "__main__":

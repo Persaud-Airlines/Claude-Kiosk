@@ -26,7 +26,7 @@ export default function OrganizationsPage() {
             <label className="flex items-center gap-2 border-b border-slate-100 px-4 py-2.5"><Search className="h-4 w-4 text-slate-400" /><input className="w-full bg-transparent text-sm focus:outline-none" placeholder="Search by name or contact" aria-label="Search organizations" value={q} onChange={(e) => setQ(e.target.value)} /></label>
           )}
           {rows.length === 0 ? <Empty title={data.length ? "Nothing matches" : "No organizations yet"}>{!data.length && "Add a school board or an independent school to get started."}</Empty> : (
-            <div className="overflow-x-auto">
+            <div className="relative overflow-x-auto">
               <table className="min-w-full divide-y divide-slate-100">
                 <thead><tr><th className="th">Organization</th><th className="th">Locations paid</th><th className="th">Kiosks online</th><th className="th text-right">Per month</th><th className="th text-right">Owed</th><th className="th">Last payment</th><th className="th" /></tr></thead>
                 <tbody className="divide-y divide-slate-50">
@@ -75,7 +75,7 @@ function AddOrganizationModal({ onClose, onSaved }: { onClose: () => void; onSav
   };
   return (
     <Modal open onClose={onClose} title="Add an organization" wide>
-      <form onSubmit={submit} className="grid gap-4 sm:grid-cols-2">
+      <form onSubmit={submit} className="grid grid-cols-1 gap-4 sm:grid-cols-2">
         <Field label="Name" className="sm:col-span-2"><input className="input" autoFocus required minLength={2} maxLength={200} placeholder="Halton District School Board" value={f.name} onChange={set("name")} /></Field>
         <div className="border-t border-slate-100 pt-3 text-sm text-slate-600 sm:col-span-2"><b className="text-slate-800">Administrator</b> (you can add this later). They manage locations, kiosks and billing, but never see student records. You get a link to send them.</div>
         <Field label="Name"><input className="input" value={f.admin_name} onChange={set("admin_name")} required={!!f.admin_email} /></Field>

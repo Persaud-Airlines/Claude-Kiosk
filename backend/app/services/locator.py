@@ -11,7 +11,7 @@ from sqlalchemy.orm import aliased
 
 from ..core.security import utcnow
 from ..models import Classroom, EventType, HallPassEvent, School, Student
-from .timeutil import local_day_bounds_utc
+from .timeutil import emergency_of, local_day_bounds_utc
 
 
 @dataclass
@@ -104,11 +104,22 @@ async def previous_event(db: AsyncSession, student_id: uuid.UUID, before: dateti
     ).scalar_one_or_none()
 
 
+def emergency_started_at(school: School) -> datetime | None:
+    """Start of the current emergency; of the latest one if a lockdown and a fire are both active."""
+    starts = [at for active, at in ((school.lockdown_active, school.lockdown_started_at),
+                                    (school.fire_active, school.fire_started_at)) if active and at]
+    return max(starts) if starts else None
+
+
 async def roll_call(db: AsyncSession, school: School) -> dict:
-    """Lockdown roll-call: who has checked in where since lockdown began (or since start of day)."""
-    since = school.lockdown_started_at if school.lockdown_active and school.lockdown_started_at else None
+    """Who has signed in where since the emergency began. Without an emergency: since the start of the day.
+
+    Only a sign-in made after the start proves where a student is now. If a second emergency starts while the first is
+    still on (a fire during a lockdown), everyone has to be counted again from that moment.
+    """
     day_start = await school_day_start(db, school)
-    window_start = since or day_start
+    window_start = emergency_started_at(school) or day_start
+    day_start = min(day_start, window_start)  # an emergency can run past midnight
     latest_today = await latest_events(db, school.id, day_start)
     classrooms = {
         c.id: c for c in (await db.execute(select(Classroom).where(Classroom.school_id == school.id))).scalars()
@@ -154,6 +165,7 @@ async def roll_call(db: AsyncSession, school: School) -> dict:
             unaccounted.append(entry)
     return {
         "lockdown_active": school.lockdown_active,
+        "emergency": emergency_of(school),
         "window_start_utc": window_start.isoformat(),
         "total_students": len(students),
         "accounted_count": accounted,

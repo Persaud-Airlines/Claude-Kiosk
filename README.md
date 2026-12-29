@@ -1,19 +1,19 @@
-# DE-TECH-TIVE TECHNOLOGIES Inc
-### Classroom Accountability, Lockdown Location Tracking & School Kiosk Platform
+# EduSafe
+### Classroom sign-out, emergency roll-call and kiosk management for schools, by DE-TECH-TIVE TECHNOLOGIES Inc
 
-A touchscreen kiosk beside every classroom door records student **sign-outs** (with destination) and **sign-ins** by reading the student's ID card. A central **Master/Host** server, running on a Mac Mini or behind a Cloudflare Tunnel for a whole board, turns those events into:
+A touchscreen kiosk beside every classroom door records when students leave and come back by reading their student card. Staff see it live. In a lockdown or fire, every kiosk switches to sign-in only and the school sees who is where.
 
-* a **live "who is out of class" feed** for every classroom,
-* an **Emergency / Lockdown Locator**: "where is this student right now?", plus a whole-school roll-call,
-* **excessive sign-out flags** that respect **medical / IEP accommodations**, and
-* **Stripe billing** at **$19.99 / month per school**. Billing status never disables sign-ins or emergency tools.
+* **Schools:** live view of who is out, emergency locator and roll-call, flags that respect medical accommodations.
+* **Organizations (school boards):** their schools, rooms and kiosks, remote restart and reset, one subscription per school.
+* **Platform operator:** every organization with its payments, locations and kiosks. Never student records.
 
-| Kiosk (ESP32-S3, 800×480) | Staff portal |
+| | |
 |---|---|
-| ![home](docs/screenshots/kiosk_08_home.png) | ![dashboard](docs/screenshots/portal_dashboard.png) |
-| ![confirm](docs/screenshots/kiosk_11_confirm_identity.png) | ![locator](docs/screenshots/portal_lockdown_locator.png) |
+| ![Operator overview](docs/screenshots/portal_operator_overview.png) | ![Rooms and kiosks of a location](docs/screenshots/portal_location.png) |
+| ![Payments](docs/screenshots/portal_payments.png) | ![School dashboard](docs/screenshots/portal_dashboard.png) |
+| ![Kiosk home](docs/screenshots/kiosk_08_home.png) | ![Kiosk confirmation](docs/screenshots/kiosk_11_confirm_identity.png) |
 
-The kiosk screenshots are rendered from the **real firmware UI code** by the desktop simulator (`firmware/sim`). All 16 kiosk screens are in [`docs/screenshots/`](docs/screenshots).
+**Start here:** [docs/GUIDE.md](docs/GUIDE.md) (using it), [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) (server PC, Stripe, backups), [docs/FIRMWARE.md](docs/FIRMWARE.md) (kiosks). The kiosk pictures are drawn by the real firmware code in the desktop simulator (`firmware/sim`).
 
 ---
 
@@ -41,7 +41,7 @@ backend/    FastAPI API, OCR pipeline, flag engine, Stripe, Alembic migrations, 
 frontend/   React 18 + Vite + Tailwind staff portal (served by the backend in production)
 firmware/   ESP-IDF 5.3 + LVGL 8.3 kiosk firmware (PlatformIO); firmware/sim = desktop UI simulator
 deploy/     Windows installer, scheduled tasks, backups, Cloudflare Tunnel, Postgres compose file
-docs/       DEPLOYMENT · FIRMWARE · SECURITY · API · TESTING · screenshots
+docs/       GUIDE · DEPLOYMENT · FIRMWARE · SECURITY · API · TESTING · screenshots
 ```
 
 ## Quickstart (Windows 10/11 Pro)
@@ -71,7 +71,7 @@ Extras beyond the base spec, added for crisis resilience:
 ## Tests
 
 ```bash
-cd backend && pip install -r requirements-dev.txt && pytest          # 33 tests: SQLite (default)
+cd backend && pip install -r requirements-dev.txt && pytest          # SQLite (default)
 TEST_DATABASE_URL=postgresql+asyncpg://u:p@localhost/db pytest       # same suite on PostgreSQL
 cd frontend && npm run build                                         # strict TypeScript build
 cmake -S firmware/sim -B build-sim && cmake --build build-sim && ./build-sim/kiosk_sim out/   # kiosk UI screenshots

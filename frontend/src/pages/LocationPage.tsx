@@ -54,7 +54,7 @@ export default function LocationPage() {
 
       <RoomsAndKiosks d={d} reload={reload} />
 
-      <div className="mt-6 grid items-start gap-6 xl:grid-cols-2">
+      <div className="mt-6 grid grid-cols-1 items-start gap-6 xl:grid-cols-2">
         <Subscription d={d} operator={operator} onChanged={() => { void reload(); void pay.reload(); }} />
         {operator ? <PrincipalAccess d={d} /> : <SchoolAdmins d={d} />}
       </div>

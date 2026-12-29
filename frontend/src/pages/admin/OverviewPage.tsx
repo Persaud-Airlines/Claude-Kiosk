@@ -45,7 +45,7 @@ export default function OverviewPage() {
         <Stat label="Kiosks online" value={`${ov.kiosks_online} of ${ov.kiosks_total}`} tone={ov.kiosks_online < ov.kiosks_total ? "amber" : "slate"} />
       </div>
 
-      <div className="mt-6 grid items-start gap-6 xl:grid-cols-2">
+      <div className="mt-6 grid grid-cols-1 items-start gap-6 xl:grid-cols-2">
         <section className="card">
           <h2 className="flex items-center gap-2 border-b border-slate-100 px-4 py-3 font-bold text-slate-900"><CreditCard className="h-4 w-4" /> Not paid{ov.unpaid_locations.length > 0 && ` (${ov.unpaid_locations.length})`}</h2>
           {ov.unpaid_locations.length === 0 ? <p className="px-4 py-3 text-sm text-slate-500">Every location is paid.</p> : (
@@ -70,8 +70,7 @@ export default function OverviewPage() {
                 {ov.failed_payments.map((p) => (
                   <li key={p.id}>
                     <Link to={p.school_id ? `/admin/locations/${p.school_id}` : "/admin/payments"} className="flex items-center gap-3 px-4 py-3 text-sm hover:bg-slate-50">
-                      <span className="min-w-0 flex-1 truncate font-semibold text-slate-900">{p.school_name ?? p.organization_name}</span>
-                      <span className="text-xs text-slate-500">{p.next_attempt_at ? `Stripe tries again ${formatDate(p.next_attempt_at)}` : formatDate(p.issued_at)}</span>
+                      <span className="min-w-0 flex-1"><span className="block truncate font-semibold text-slate-900">{p.school_name ?? p.organization_name}</span><span className="block text-xs text-slate-500">{p.next_attempt_at ? `Stripe tries again ${formatDate(p.next_attempt_at)}` : formatDate(p.issued_at)}</span></span>
                       <span className="font-semibold tabular-nums">{formatMoney(p.amount_due_cents, p.currency)}</span>
                     </Link>
                   </li>

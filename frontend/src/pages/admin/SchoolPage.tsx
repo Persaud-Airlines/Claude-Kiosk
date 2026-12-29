@@ -94,7 +94,7 @@ export default function SchoolPage() {
         {!kiosks ? <Spinner /> : kiosks.length === 0 ? (
           <p className="p-4 text-sm text-slate-500">No kiosks are paired to this school yet.</p>
         ) : (
-          <div className="overflow-x-auto">
+          <div className="relative overflow-x-auto">
             <table className="min-w-full divide-y divide-slate-100">
               <thead>
                 <tr>

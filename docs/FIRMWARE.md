@@ -33,7 +33,8 @@ Windows (PowerShell):
 ```powershell
 py -m pip install platformio
 cd C:\DeTechtive\firmware
-pio run -e kiosk-mock-camera -t upload -t monitor
+py -m platformio run -e kiosk -t upload -t monitor                # real webcam, real student cards
+py -m platformio run -e kiosk-mock-camera -t upload -t monitor    # bench test without a webcam: always shows the sample card
 ```
 The board's COM port is found automatically. If it isn't detected, install the USB driver for the board's UART chip (CH343 / CH340, from the Waveshare or WCH site) and check Device Manager > Ports (COM & LPT).
 
@@ -41,7 +42,7 @@ macOS / Linux:
 ```bash
 pip install platformio
 cd firmware
-pio run -e kiosk-mock-camera -t upload -t monitor   # bench test: no webcam needed
+pio run -e kiosk-mock-camera -t upload -t monitor   # bench test: always shows the built-in sample card, never a real one
 pio run -e kiosk -t upload -t monitor               # production: USB UVC webcam
 pio run -e kiosk -t menuconfig                       # DE-TECH-TIVE Kiosk menu: default host URL, camera, USB_SEL
 ```
@@ -49,7 +50,7 @@ Hold **BOOT** while tapping **RESET** if the board doesn't enter download mode a
 
 | PlatformIO env | Purpose |
 |---|---|
-| `kiosk` | Production firmware with the USB UVC webcam |
+| `kiosk` | **Use this one for real cards.** Production firmware with the USB webcam |
 | `kiosk-mock-camera` | Injects `main/assets/mock_card.jpg` (Jordan Taylor) as camera frames, so the full OCR flow runs on a bare board |
 | `kiosk-secure` | Flash encryption (release mode), Secure Boot v2, **encrypted NVS**, console disabled. **Burns eFuses permanently.** Generate the signing key first: `espsecure.py generate_signing_key --version 2 secure_boot_signing_key.pem` (keep it offline). |
 
@@ -63,10 +64,12 @@ Set the default server address before you flash a fleet: `CONFIG_DT_DEFAULT_HOST
 
 ## Runtime behaviour
 * **Clocks:** `LOCAL hh:mm:ss AM/PM` uses the school's IANA timezone, converted server-side to a POSIX TZ string. `UTC hh:mm:ss` uses SNTP: `time.microsoft.com`, then `pool.ntp.org`, then `time.google.com`. Microsoft's documented public NTP host is `time.windows.com`; edit `DT_NTP_PRIMARY` in `config.h` if your network needs it.
-* **Heartbeat (30 s):** reports IP, RSSI, firmware and queue depth. The response updates the school name, room, destinations, timezone and lockdown state. A `401` (kiosk revoked) sends it back to pairing.
+* **Heartbeat (30 s):** reports serial number, IP, signal, software, uptime, reason of the last start, camera and queue depth. The response updates the name, school, room, destinations, timezone and emergency state, and carries a waiting remote command. When the server answers `device_revoked`, the kiosk erases itself and starts with setup. Any other `401` is treated as "server not reachable".
+* **Remote commands:** `RESTART`, `IDENTIFY` (shows name, room and serial number for 20 s) and `FACTORY_RESET`. The kiosk waits up to a minute for a student to finish, never runs a command during an emergency, and confirms a restart only after it is back. Before a factory reset it sends sign-ins that are still waiting.
+* **Serial number:** `EDU-` plus the chip's factory MAC address, for example `EDU-44BD8DF754D8`. It is the `MAC:` line shown while flashing, so you can label the box right then. It never changes. The device ID does: a factory reset creates a new one.
 * **Scanning:** the live preview decodes MJPEG to RGB565 at 1/2 scale. Separately, up to 3 frames/s are uploaded as raw `image/jpeg` to `/api/v1/kiosk/scan-card`. The first confident read freezes the screen on **Confirm**.
 * **Offline queue:** if `/events` fails (no Wi-Fi, timeout or 5xx), the exact event JSON is saved in NVS with its original timestamp, `client_event_id` and `was_offline_queued=true`. Success shows "Saved on this kiosk". Every 10 s while online, up to 20 events are replayed via `/events/batch`. The server orders them chronologically and de-duplicates them. The queue holds 300 events; if it fills, the oldest event is dropped.
-* **Status dot:** green = online, amber = host unreachable or events pending, red = no Wi-Fi.
+* **Wi-Fi symbol:** green = online, amber = server unreachable or sign-ins waiting, red = no Wi-Fi. The bars show signal strength.
 * **Diagnostics:** press and hold the clocks for 5 s. **Re-Pair** keeps Wi-Fi. **Factory Reset** erases everything, including the device identity. Both need the school's kiosk PIN, verified by the server and rate-limited.
 
 ## Code map (`firmware/main`)
@@ -77,7 +80,8 @@ display/lvgl_port.c    LVGL draw buffers (PSRAM), flush, touch indev, tick, mute
 camera/                ICameraProvider + UVC (usb_host_uvc) + mock injector, FrameSlot
 net/                   Wi-Fi manager, SNTP/time, HTTPS host client (cert bundle or pinned CA)
 storage/               NVS settings, NVS offline queue
-workers.cpp            net worker (jobs, pairing poll, heartbeat, queue flush), scanner, preview decoder
+workers.cpp            net worker (jobs, pairing poll, heartbeat, remote commands, queue flush), scanner, preview decoder
+device_info.cpp        serial number, reason of the last start, uptime
 ui/kiosk_app.cpp       KioskState machine + every LVGL screen
 ui/i18n.cpp            EN / FR / ES strings
 ```

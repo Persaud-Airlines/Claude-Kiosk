@@ -1,0 +1,67 @@
+"""The emergency roll-call. A student shown as accounted for must really have signed in after the emergency started."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from sqlalchemy import update
+
+from app.models import HallPassEvent
+
+from .test_policies import manual_event, run_db
+
+
+def roll(client, school):
+    return client.get(f"/api/v1/schools/{school['id']}/roll-call", headers=school["teacher"]).json()
+
+
+def emergency(client, school, kind, active):
+    r = client.post(f"/api/v1/schools/{school['id']}/emergency?kind={kind}&active={str(active).lower()}", headers=school["principal"])
+    assert r.status_code == 200
+
+
+def an_hour_ago(client, last_name):
+    """Moves a student's sign-in to earlier today (or just before now, right after midnight)."""
+    async def _move(db):
+        await db.execute(update(HallPassEvent).where(HallPassEvent.scanned_last_name == last_name)
+                         .values(occurred_at_utc=datetime.now(timezone.utc) - timedelta(seconds=30)))
+        await db.commit()
+    run_db(client, _move)
+
+
+@pytest.mark.parametrize("kind", ["LOCKDOWN", "FIRE"])
+def test_only_sign_ins_after_the_start_count(client, school, kind):
+    early, late = "Earlybird", "Latecomer"
+    manual_event(client, school["k205"], "SIGN_IN", "Ann", early)
+    an_hour_ago(client, early)
+    find = lambda: client.get(f"/api/v1/schools/{school['id']}/locate?q=earlybird", headers=school["teacher"]).json()[0]  # noqa: E731
+    assert find()["before_emergency"] is False
+    emergency(client, school, kind, True)
+    assert find()["before_emergency"] is True, "the locator must not call an old location confirmed"
+    data = roll(client, school)
+    assert data["emergency"] == kind
+    assert data["accounted_count"] == 0, "signed in before the emergency: nobody knows where this student is now"
+    assert early in [s["last_name"] for s in data["unaccounted"]]
+    manual_event(client, school["k112"], "SIGN_IN", "Bob", late)
+    data = roll(client, school)
+    assert data["accounted_count"] == 1
+    room = next(r for r in data["rooms"] if r["room_number"] == "112")
+    assert [s["last_name"] for s in room["students"]] == [late]
+    emergency(client, school, kind, False)
+    assert roll(client, school)["emergency"] == "NONE"
+
+
+def test_a_second_emergency_starts_a_new_count(client, school):
+    emergency(client, school, "LOCKDOWN", True)
+    manual_event(client, school["k205"], "SIGN_IN", "Cy", "Twice")
+    assert roll(client, school)["accounted_count"] == 1
+    an_hour_ago(client, "Twice")
+    emergency(client, school, "FIRE", True)
+    assert roll(client, school)["accounted_count"] == 0, "after an evacuation everyone has to be counted again"
+
+
+def test_events_during_a_fire_are_marked(client, school):
+    emergency(client, school, "FIRE", True)
+    manual_event(client, school["k205"], "SIGN_IN", "Di", "Marked")
+    events = client.get(f"/api/v1/schools/{school['id']}/events", headers=school["teacher"]).json()
+    assert next(e for e in events if e["scanned_last_name"] == "Marked")["during_lockdown"] is True
