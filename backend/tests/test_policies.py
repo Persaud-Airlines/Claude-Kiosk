@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import select
 
 from app.core.database import get_sessionmaker
-from app.models import Classroom, EventType, HallPassEvent, School, SecurityAuditLog, Student
+from app.models import EventType, HallPassEvent, School, SecurityAuditLog, Student
 from app.services.retention import purge_expired
 
 from .conftest import PRINCIPAL_PW, kh, pair_kiosk
@@ -89,7 +89,7 @@ def test_unpaid_school_kiosks_unavailable_but_emergencies_still_work(client, sch
     assert client.post("/api/v1/kiosk/scan-card", headers={**kh(k), "Content-Type": "image/jpeg"},
                        content=b"x" * 300).status_code == 423
     status = client.get(f"/api/v1/billing/status?school_id={sid}", headers=super_headers).json()
-    assert status["kiosks_restricted"] is True and status["days_until_restricted"] == 0
+    assert status["state"] == "RESTRICTED" and status["days_left"] == 0
 
     # A fire emergency keeps kiosks working for sign-in only.
     assert client.post(f"/api/v1/schools/{sid}/emergency?kind=FIRE&active=true",
@@ -108,8 +108,8 @@ def test_unpaid_school_kiosks_unavailable_but_emergencies_still_work(client, sch
 
 def test_new_school_gets_seven_days_before_restriction(client, school, super_headers):
     status = client.get(f"/api/v1/billing/status?school_id={school['id']}", headers=super_headers).json()
-    assert status["kiosks_restricted"] is False
-    assert 1 <= status["days_until_restricted"] <= 8
+    assert status["state"] == "GRACE"
+    assert status["days_left"] == 7
 
 
 def test_teachers_cannot_end_an_emergency(client, school):
@@ -142,16 +142,18 @@ def test_classroom_deletion_needs_room_number_and_password(client, school):
 
 
 def test_school_deletion_needs_name_and_password(client, super_headers):
-    other = client.post("/api/v1/admin/schools", headers=super_headers, json={"name": "Doomed School Ltd"}).json()
-    url = f"/api/v1/admin/schools/{other['id']}"
+    org = client.post("/api/v1/organizations", headers=super_headers, json={"name": "Doomed Board"}).json()
+    other = client.post(f"/api/v1/organizations/{org['id']}/locations", headers=super_headers, json={"name": "Doomed School Ltd"}).json()
+    url = f"/api/v1/locations/{other['id']}"
     assert client.request("DELETE", url, headers=super_headers,
                           json={"confirm_school_name": "Doomed", "password": SUPER_PW}).status_code == 422
     assert client.request("DELETE", url, headers=super_headers,
                           json={"confirm_school_name": "Doomed School Ltd", "password": "nope-nope-nope"}).status_code == 403
     assert client.request("DELETE", url, headers=super_headers,
                           json={"confirm_school_name": "Doomed School Ltd", "password": SUPER_PW}).status_code == 204
-    ids = [s["id"] for s in client.get("/api/v1/admin/overview", headers=super_headers).json()["schools"]]
-    assert other["id"] not in ids
+    assert other["id"] not in [s["id"] for s in client.get("/api/v1/locations", headers=super_headers).json()]
+    log = client.get("/api/v1/admin/activity", headers=super_headers).json()
+    assert any(e["action"] == "DELETE_SCHOOL" and e["details"]["school_name"] == "Doomed School Ltd" for e in log)
 
     async def tombstone(db):
         return (await db.execute(select(SecurityAuditLog).where(SecurityAuditLog.action == "DELETE_SCHOOL"))).scalars().all()

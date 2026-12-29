@@ -9,7 +9,6 @@ import pytest
 from app.core.config import get_settings
 from app.services import google_oauth
 
-from .conftest import PRINCIPAL_PW
 
 
 @pytest.fixture
@@ -126,4 +125,6 @@ def test_google_sign_in_with_authenticator_app_still_requires_the_code(client, s
 
 def test_google_sign_in_disabled_without_configuration(client, school, monkeypatch):
     monkeypatch.setattr(get_settings(), "google_client_id", None)
-    assert client.get("/api/v1/auth/google/start", follow_redirects=False).status_code == 503
+    r = client.get("/api/v1/auth/google/start", follow_redirects=False)
+    assert r.status_code == 302 and r.headers["location"] == "/app/login?error=google_not_configured"
+    assert client.get("/api/v1/auth/providers").json() == {"password": True, "google": False}  # so the button is hidden

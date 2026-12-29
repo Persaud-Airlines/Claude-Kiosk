@@ -17,7 +17,7 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=BACKEND_DIR / ".env", env_file_encoding="utf-8", extra="ignore")
 
     # --- General -------------------------------------------------------------------
-    app_name: str = "DE-TECH-TIVE TECHNOLOGIES Inc"
+    app_name: str = "EduSafe"
     environment: Literal["development", "production", "test"] = "development"
     public_base_url: str = "http://localhost:8000"  # used in pairing QR codes
     frontend_base_url: str = "http://localhost:5173"
@@ -59,10 +59,12 @@ class Settings(BaseSettings):
     ocr_debug_dir: str | None = None  # never enable in production: stores card images
     # Full path to tesseract.exe / tesseract. Blank = auto-detect (PATH, then the default Windows install folder).
     tesseract_cmd: str | None = None
+    tesseract_lang: str = "eng"  # e.g. eng+fra+spa; needs the matching Tesseract language data
 
     # --- Flagging engine -------------------------------------------------------------
     flag_scan_interval_seconds: int = 60
-    data_retention_days: int = 90  # records without a school setting (and the default for new schools)
+    # Records that belong to no school. Never longer than 180 days, whatever an older .env says.
+    data_retention_days: int = 90
     # Google sign-in (staff only). Create an OAuth "Web application" client in Google Cloud Console and add
     # {PUBLIC_BASE_URL}/api/v1/auth/google/callback as an authorized redirect URI.
     google_client_id: str | None = None
@@ -73,10 +75,21 @@ class Settings(BaseSettings):
     stripe_webhook_secret: str | None = None
     stripe_price_id_school_monthly: str | None = None
     school_monthly_price_cents: int = 1999
+    billing_currency: str = "usd"  # used when no STRIPE_PRICE_ID_SCHOOL_MONTHLY is set, and for manual payments
+    business_timezone: str = "America/Toronto"  # month boundaries in the payment totals
 
     # --- Bootstrap supersudo (created on first start if no users exist) ------------
     bootstrap_supersudo_email: str | None = "admin@detechtive.local"
     bootstrap_supersudo_password: str | None = None
+
+    @property
+    def retention_days(self) -> int:
+        return max(1, min(self.data_retention_days, 180))
+
+    def portal_url(self, path: str) -> str:
+        """Absolute link to a portal page. The portal lives under /app on the same domain as the marketing site."""
+        base = self.frontend_base_url.rstrip("/")
+        return f"{base.removesuffix('/app')}/app/{path.lstrip('/')}"
 
     @property
     def cors_origin_list(self) -> list[str]:

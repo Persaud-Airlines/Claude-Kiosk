@@ -3,18 +3,23 @@ from __future__ import annotations
 
 import re
 import uuid
-from datetime import datetime
+from datetime import date, datetime
 from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
 
 from .models import (
+    CommandStatus,
+    CommandType,
     EntryMethod,
     EventType,
     ExemptionCategory,
     FlagStatus,
     FlagType,
     PairingStatus,
+    PaymentMethod,
+    PaymentSource,
+    PaymentStatus,
     Role,
     SubscriptionStatus,
 )
@@ -28,6 +33,18 @@ def _email(v: str) -> str:
     if len(v) > 320 or not _EMAIL_RE.match(v):
         raise ValueError("Invalid email address")
     return v
+
+
+def _clean_domains(v: list[str] | None) -> list[str] | None:
+    if v is None:
+        return v
+    out = set()
+    for d in v:
+        d = d.strip().lower().lstrip("@")
+        if not re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", d):
+            raise ValueError(f"Invalid email domain: {d!r}")
+        out.add(d)
+    return sorted(out)
 
 
 # Permits on-prem domains such as admin@detechtive.local (pydantic's EmailStr rejects special-use TLDs)
@@ -64,6 +81,7 @@ class UserOut(ORM):
     full_name: str
     role: Role
     school_id: uuid.UUID | None
+    organization_id: uuid.UUID | None = None
     mfa_enabled: bool
     is_active: bool
     last_login_at: datetime | None
@@ -74,7 +92,8 @@ class UserCreate(BaseModel):
     email: EmailStr
     full_name: str = Field(min_length=1, max_length=200)
     role: Role
-    password: str = Field(min_length=12, max_length=256)
+    # Leave out to get a one-time link instead, so the person chooses their own password.
+    password: str | None = Field(default=None, min_length=12, max_length=256)
     school_id: uuid.UUID | None = None
 
 
@@ -83,6 +102,30 @@ class UserUpdate(BaseModel):
     role: Role | None = None
     is_active: bool | None = None
     password: str | None = Field(default=None, min_length=12, max_length=256)
+    reset_mfa: bool = False  # for a lost phone: the person signs in with their password and sets it up again
+
+
+class PasswordLink(BaseModel):
+    """A one-time link that lets someone choose their own password. Show it once; it is not stored."""
+    url: str
+    expires_at: datetime
+
+
+class UserCreated(UserOut):
+    password_link: PasswordLink | None = None
+
+
+class SetPasswordCheck(BaseModel):
+    token: str = Field(min_length=20, max_length=4000)
+
+
+class SetPassword(SetPasswordCheck):
+    new_password: str = Field(min_length=12, max_length=256)
+
+
+class SetPasswordInfo(BaseModel):
+    email: str
+    full_name: str
 
 
 class PasswordChange(BaseModel):
@@ -120,6 +163,7 @@ class SchoolOut(ORM):
     allowed_email_domains: list[str]
     subscription_lapsed_at: datetime | None
     created_at: datetime
+    billing: BillingState | None = None
 
 
 class SchoolCreate(BaseModel):
@@ -148,15 +192,7 @@ class SchoolSettingsUpdate(BaseModel):
     @field_validator("allowed_email_domains")
     @classmethod
     def _domains(cls, v: list[str] | None):
-        if v is None:
-            return v
-        out = []
-        for d in v:
-            d = d.strip().lower().lstrip("@")
-            if not re.fullmatch(r"[a-z0-9-]+(\.[a-z0-9-]+)+", d):
-                raise ValueError(f"Invalid email domain: {d!r}")
-            out.append(d)
-        return sorted(set(out))
+        return _clean_domains(v)
 
     @field_validator("kiosk_destinations_json")
     @classmethod
@@ -207,8 +243,12 @@ class ClassroomOut(ORM):
 
 
 # ----------------------------------------------------------------------------------- kiosk
+SERIAL_FIELD = Field(default=None, min_length=6, max_length=40, pattern=r"^[A-Za-z0-9\-]+$")
+
+
 class PairInitRequest(BaseModel):
     device_uid: str = Field(min_length=8, max_length=64, pattern=r"^[A-Za-z0-9_\-:]+$")
+    serial_number: str | None = SERIAL_FIELD
     firmware_version: str | None = Field(default=None, max_length=32)
     locale: str | None = Field(default=None, max_length=8)
 
@@ -242,6 +282,7 @@ class PairClaimRequest(BaseModel):
     classroom_id: uuid.UUID | None = None
     new_room_number: str | None = Field(default=None, max_length=40)
     new_room_name: str | None = Field(default=None, max_length=200)
+    name: str | None = Field(default=None, max_length=60)
 
 
 class HeartbeatRequest(BaseModel):
@@ -249,6 +290,22 @@ class HeartbeatRequest(BaseModel):
     ip_address: str | None = Field(default=None, max_length=64)
     wifi_rssi: int | None = Field(default=None, ge=-127, le=0)
     offline_queue_depth: int = Field(default=0, ge=0, le=100000)
+    # Firmware 1.1.0 and newer:
+    serial_number: str | None = SERIAL_FIELD
+    uptime_seconds: int | None = Field(default=None, ge=0, le=2_000_000_000)
+    reset_reason: str | None = Field(default=None, max_length=32, pattern=r"^[A-Za-z0-9_ \-]*$")
+    camera_connected: bool | None = None
+    capabilities: list[Annotated[str, Field(max_length=32, pattern=r"^[A-Z_]+$")]] | None = Field(default=None, max_length=16)
+
+
+class PendingCommand(BaseModel):
+    id: uuid.UUID
+    type: CommandType
+
+
+class CommandAck(BaseModel):
+    succeeded: bool
+    message: str | None = Field(default=None, max_length=200)
 
 
 class KioskConfig(BaseModel):
@@ -263,6 +320,8 @@ class KioskConfig(BaseModel):
     restricted: bool = False  # subscription lapsed beyond the grace period: normal use disabled
     server_time_utc: datetime
     paired: bool = True
+    device_name: str | None = None
+    command: PendingCommand | None = None  # heartbeat only
 
 
 class PinVerifyRequest(BaseModel):
@@ -309,24 +368,54 @@ class KioskBatchIn(BaseModel):
     events: list[KioskEventIn] = Field(max_length=200)
 
 
+class CommandOut(ORM):
+    id: uuid.UUID
+    kiosk_device_id: uuid.UUID
+    command: CommandType
+    status: CommandStatus
+    requested_by: str = ""
+    created_at: datetime
+    expires_at: datetime
+    delivered_at: datetime | None
+    completed_at: datetime | None
+    result_message: str | None
+
+
+class CommandRequest(BaseModel):
+    command: CommandType
+
+
 class KioskDeviceOut(ORM):
+    """Health and placement of one kiosk. Never contains student or sign-in data."""
     id: uuid.UUID
     device_uid: str
+    serial_number: str | None
+    name: str | None
+    organization_id: uuid.UUID | None = None
+    organization_name: str | None = None
     school_id: uuid.UUID | None
+    school_name: str | None = None
     classroom_id: uuid.UUID | None
+    room_number: str | None = None
+    room_name: str | None = None
     pairing_status: PairingStatus
+    online: bool = False
     firmware_version: str | None
     last_seen_at: datetime | None
     ip_address: str | None
     wifi_rssi: int | None
     offline_queue_depth: int
+    camera_connected: bool | None
+    uptime_seconds: int | None
+    reset_reason: str | None
+    capabilities: list[str]
     paired_at: datetime | None
-    online: bool = False
-    room_number: str | None = None
+    active_command: CommandOut | None = None
 
 
-class KioskReassign(BaseModel):
-    classroom_id: uuid.UUID
+class KioskUpdate(BaseModel):
+    classroom_id: uuid.UUID | None = None
+    name: str | None = Field(default=None, max_length=60)
 
 
 # ---------------------------------------------------------------------------------- events
@@ -477,7 +566,182 @@ class FlagUpdate(BaseModel):
     status: FlagStatus
 
 
-# ----------------------------------------------------------------------------------- billing
+# ------------------------------------------------------------------- organizations, locations, billing
+class Money(BaseModel):
+    currency: str
+    amount_cents: int
+
+
+class BillingState(BaseModel):
+    """Whether a location is covered, in words the portal can show directly."""
+    state: Literal["ACTIVE", "TRIAL", "GRACE", "RESTRICTED"]
+    paid_by: Literal["stripe", "manual"] | None
+    subscription_status: SubscriptionStatus
+    covered_until: datetime | None
+    cancels_at_period_end: bool
+    restricted_on: datetime | None
+    days_left: int
+    monthly: Money
+
+
+class OrganizationCreate(BaseModel):
+    name: str = Field(min_length=2, max_length=200)
+    contact_name: str | None = Field(default=None, max_length=200)
+    contact_email: EmailStr | None = None
+    contact_phone: str | None = Field(default=None, max_length=40)
+    notes: str | None = Field(default=None, max_length=5000)
+    # Optional first administrator; they receive a one-time link to choose their password.
+    admin_name: str | None = Field(default=None, max_length=200)
+    admin_email: EmailStr | None = None
+
+
+class OrganizationUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=200)
+    contact_name: str | None = Field(default=None, max_length=200)
+    contact_email: EmailStr | None = None
+    contact_phone: str | None = Field(default=None, max_length=40)
+    notes: str | None = Field(default=None, max_length=5000)
+    allowed_email_domains: list[str] | None = Field(default=None, max_length=10)
+
+    @field_validator("allowed_email_domains")
+    @classmethod
+    def _domains(cls, v: list[str] | None):
+        return _clean_domains(v)
+
+
+class OrganizationOut(BaseModel):
+    id: uuid.UUID
+    name: str
+    contact_name: str | None
+    contact_email: str | None
+    contact_phone: str | None
+    notes: str | None = None  # platform operator only
+    allowed_email_domains: list[str]
+    created_at: datetime
+    locations_total: int = 0
+    locations_paid: int = 0
+    locations_grace: int = 0
+    locations_restricted: int = 0
+    kiosks_total: int = 0
+    kiosks_online: int = 0
+    monthly: list[Money] = []
+    outstanding: list[Money] = []
+    last_payment_at: datetime | None = None
+
+
+class OrganizationCreated(OrganizationOut):
+    password_link: PasswordLink | None = None
+
+
+class OrganizationDelete(BaseModel):
+    """Deletes the organization and every location in it. Both checks are required."""
+    confirm_name: str = Field(min_length=1, max_length=200)
+    password: str = Field(min_length=1, max_length=256)
+
+
+class PersonCreate(BaseModel):
+    full_name: str = Field(min_length=1, max_length=200)
+    email: EmailStr
+    role: Role | None = None
+
+
+class LocationCreate(BaseModel):
+    name: str = Field(min_length=2, max_length=200)
+    address: str | None = Field(default=None, max_length=400)
+    timezone: str = "America/Toronto"
+    principal_name: str | None = Field(default=None, max_length=200)
+    principal_email: EmailStr | None = None
+
+
+class LocationUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=2, max_length=200)
+    address: str | None = Field(default=None, max_length=400)
+    timezone: str | None = None
+    organization_id: uuid.UUID | None = None  # platform operator only
+
+
+class LocationOut(BaseModel):
+    """A school as its organization and the platform operator see it: rooms, kiosks and billing. No student data."""
+    id: uuid.UUID
+    name: str
+    address: str | None
+    timezone: str
+    organization_id: uuid.UUID | None
+    organization_name: str | None
+    emergency: Literal["NONE", "LOCKDOWN", "FIRE"]
+    billing: BillingState
+    rooms_total: int = 0
+    kiosks_total: int = 0
+    kiosks_online: int = 0
+    created_at: datetime
+
+
+class LocationCreated(LocationOut):
+    password_link: PasswordLink | None = None
+
+
+class RoomWithKiosks(BaseModel):
+    id: uuid.UUID
+    room_number: str
+    room_name: str | None
+    kiosks: list[KioskDeviceOut]
+
+
+class LocationDetail(LocationOut):
+    rooms: list[RoomWithKiosks]
+    unassigned_kiosks: list[KioskDeviceOut]  # reset or not set up yet
+    recent_commands: list[CommandOut]
+
+
+class PaymentOut(ORM):
+    id: uuid.UUID
+    organization_id: uuid.UUID | None
+    organization_name: str | None
+    school_id: uuid.UUID | None
+    school_name: str | None
+    source: PaymentSource
+    status: PaymentStatus
+    method: PaymentMethod
+    currency: str
+    amount_due_cents: int
+    amount_paid_cents: int
+    amount_refunded_cents: int
+    reference: str | None
+    note: str | None
+    period_start: datetime | None
+    period_end: datetime | None
+    issued_at: datetime
+    paid_at: datetime | None
+    next_attempt_at: datetime | None
+    invoice_url: str | None
+    invoice_pdf_url: str | None
+
+
+class PaymentPage(BaseModel):
+    total: int
+    items: list[PaymentOut]
+
+
+class ManualPaymentCreate(BaseModel):
+    """A payment received outside Stripe. One entry is recorded per location, each covering that location."""
+    school_ids: list[uuid.UUID] = Field(min_length=1, max_length=200)
+    amount_cents: int = Field(ge=0, le=100_000_000)  # per location
+    currency: str = Field(pattern=r"^[A-Za-z]{3}$")
+    method: PaymentMethod
+    reference: str | None = Field(default=None, max_length=100)
+    note: str | None = Field(default=None, max_length=500)
+    received_on: date
+    covers_from: date
+    covers_until: date  # inclusive
+
+    @field_validator("method")
+    @classmethod
+    def _method(cls, v: PaymentMethod):
+        if v == PaymentMethod.STRIPE:
+            raise ValueError("Stripe payments are recorded automatically")
+        return v
+
+
 class CheckoutRequest(BaseModel):
     school_id: uuid.UUID | None = None
 
@@ -489,6 +753,7 @@ class UrlResponse(BaseModel):
 class AuditOut(ORM):
     id: uuid.UUID
     actor_user_id: uuid.UUID | None
+    actor: str = "system"  # name to show
     actor_device_id: uuid.UUID | None
     school_id: uuid.UUID | None
     action: str
@@ -500,3 +765,4 @@ class AuditOut(ORM):
 
 
 TokenResponse.model_rebuild()
+SchoolOut.model_rebuild()

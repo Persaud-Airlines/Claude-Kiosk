@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import uuid
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import delete, func, select
@@ -10,21 +11,23 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from ..core.audit import audit
 from ..core.database import get_db
-from ..core.deps import ensure_same_school, get_school_or_404, require_admin, require_staff, resolve_school_id
-from ..core.security import hash_password, utcnow, verify_password
+from ..core.deps import ensure_same_school, get_current_user, get_school_or_404, require_admin, require_staff, resolve_school_id
+from ..core.security import hash_password, utcnow
 from ..models import Classroom, EventType, HallPassEvent, KioskDevice, PairingStatus, School, StudentFlag, User
 from ..schemas import ClassroomCreate, ClassroomDelete, ClassroomOut, ClassroomUpdate, SchoolOut, SchoolSettingsUpdate
+from ..services.directory import billing_state
+from ..services.erasure import confirm_deletion
+from ..services.fleet import is_online, unbind
 from ..services.flagging import open_flag_counts
 from ..services.locator import currently_out
 from ..services.realtime import hub
 from ..services.timeutil import common_timezones, is_valid_timezone, local_day_bounds_utc
-from .kiosks import is_online
 
 router = APIRouter(prefix="/api/v1/schools", tags=["schools"])
 
 
 @router.get("/timezones", response_model=list[str])
-async def timezones(_: User = Depends(require_staff)):
+async def timezones(_: User = Depends(get_current_user)):
     return common_timezones()
 
 
@@ -32,7 +35,10 @@ async def timezones(_: User = Depends(require_staff)):
 async def current_school(
     school_id: uuid.UUID | None = None, user: User = Depends(require_staff), db: AsyncSession = Depends(get_db)
 ):
-    return await get_school_or_404(db, resolve_school_id(user, school_id))
+    school = await get_school_or_404(db, resolve_school_id(user, school_id))
+    out = SchoolOut.model_validate(school)
+    out.billing = billing_state(school)
+    return out
 
 
 @router.patch("/{school_id}", response_model=SchoolOut)
@@ -163,12 +169,14 @@ async def list_classrooms(school_id: uuid.UUID, user: User = Depends(require_sta
             select(KioskDevice).where(KioskDevice.school_id == school_id, KioskDevice.pairing_status == PairingStatus.paired)
         )
     ).scalars().all()
-    by_room = {d.classroom_id: d for d in devices}
+    by_room: dict[uuid.UUID, list[KioskDevice]] = {}
+    for d in devices:  # a room with two doors may have two kiosks
+        by_room.setdefault(d.classroom_id, []).append(d)
     result = []
     for r in rooms:
         item = ClassroomOut.model_validate(r)
         item.out_count = sum(1 for e, _, _ in out_now if e.classroom_id == r.id)
-        item.kiosk_online = is_online(by_room[r.id]) if r.id in by_room else None
+        item.kiosk_online = any(is_online(d) for d in by_room[r.id]) if r.id in by_room else None
         result.append(item)
     return result
 
@@ -243,10 +251,7 @@ async def delete_classroom(
     if room is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found")
     ensure_same_school(user, room.school_id)
-    if body.confirm_room_number != room.room_number:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Type the room number exactly to confirm")
-    if not verify_password(body.password, user.password_hash):
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Password is incorrect")
+    confirm_deletion(user, body.confirm_room_number, room.room_number, body.password, "room number")
 
     event_ids = select(HallPassEvent.id).where(HallPassEvent.classroom_id == classroom_id)
     flags_deleted = (await db.execute(
@@ -257,9 +262,7 @@ async def delete_classroom(
     )).rowcount
     kiosks = (await db.execute(select(KioskDevice).where(KioskDevice.classroom_id == classroom_id))).scalars().all()
     for k in kiosks:
-        k.classroom_id = None
-        k.api_token_hash = None
-        k.pairing_status = PairingStatus.unpaired
+        unbind(k)
     await audit(
         db, "DELETE_CLASSROOM", request=request, actor_user_id=user.id, school_id=room.school_id,
         target=f"classroom:{room.id}",

@@ -1,7 +1,8 @@
-"""In-process sliding-window rate limiter.
+"""In-process sliding-window rate limiter (one server process; see docs/SECURITY.md for scaling out).
 
-Adequate for a single Mac Mini process. For multi-worker / multi-host deployments,
-swap the backend for Redis (same interface) — see docs/SECURITY.md.
+Everyone in a school shares one public internet address. A tight limit per address would lock out a whole staff room,
+and it would do so in an emergency, when everybody signs in at once. So the tight limits are per account, session or
+device, and the limit per address is only a ceiling against floods.
 """
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ class SlidingWindowLimiter:
     def __init__(self) -> None:
         self._hits: dict[str, deque[float]] = {}
         self._lock = Lock()
+        self._pruned = 0.0
 
     def hit(self, key: str, limit: int, window_seconds: float = 60.0) -> bool:
         now = time.monotonic()
@@ -28,8 +30,9 @@ class SlidingWindowLimiter:
             if len(q) >= limit:
                 return False
             q.append(now)
-            if len(self._hits) > 50_000:  # crude memory guard
-                self._hits = {k: v for k, v in self._hits.items() if v}
+            if len(self._hits) > 50_000 and now - self._pruned > 10:  # forget everyone who has gone quiet
+                self._pruned = now
+                self._hits = {k: v for k, v in self._hits.items() if v and now - v[-1] <= 60}
             return True
 
     def reset(self) -> None:
@@ -48,6 +51,15 @@ def client_ip(request: Request) -> str:
         if xff := request.headers.get("x-forwarded-for"):
             return xff.split(",")[0].strip()
     return request.client.host if request.client else "unknown"
+
+
+ADDRESS_CEILING = 1200  # requests per minute and bucket from one address
+
+
+def enforce_each(request: Request, bucket: str, limit: int, who: str) -> None:
+    """`limit` per minute for one account / session / device, plus the ceiling for its address."""
+    enforce(request, bucket, limit, key_suffix=who)
+    enforce(request, f"{bucket}-address", ADDRESS_CEILING)
 
 
 def enforce(request: Request, bucket: str, limit: int, key_suffix: str | None = None) -> None:

@@ -1,8 +1,6 @@
 """Rule engine for excessive sign-out flags with medical / approved-accommodation exemptions."""
 from __future__ import annotations
 
-import asyncio
-import logging
 import uuid
 from datetime import datetime, timedelta
 
@@ -10,7 +8,6 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..core.config import get_settings
 from ..core.database import get_sessionmaker
 from ..core.security import utcnow
 from ..models import (
@@ -26,8 +23,6 @@ from ..models import (
 from .locator import latest_events, overdue_outs
 from .realtime import hub
 from .timeutil import local_day_bounds_utc, local_week_start_utc
-
-log = logging.getLogger("detechtive.flags")
 
 
 async def active_exemptions(
@@ -219,33 +214,6 @@ async def run_scan_once() -> int:
     return total
 
 
-async def purge_expired_data() -> None:
-    """Data minimisation: erase dated records past each school's retention period."""
-    from .retention import purge_expired
-
-    async with get_sessionmaker()() as db:
-        await purge_expired(db)
-
-
-async def background_loop(stop: asyncio.Event) -> None:
-    interval = get_settings().flag_scan_interval_seconds
-    ticks = 0
-    while not stop.is_set():
-        try:
-            n = await run_scan_once()
-            if n:
-                log.info("flag scan raised %d flag(s)", n)
-            if ticks % 60 == 0:
-                await purge_expired_data()
-        except Exception:  # noqa: BLE001 - keep the loop alive
-            log.exception("flag scan failed")
-        ticks += 1
-        try:
-            await asyncio.wait_for(stop.wait(), timeout=interval)
-        except asyncio.TimeoutError:
-            pass
-
-
 async def open_flag_counts(db: AsyncSession, school_id: uuid.UUID) -> int:
     return (
         await db.execute(
@@ -262,7 +230,6 @@ __all__ = [
     "evaluate_sign_out",
     "scan_school",
     "run_scan_once",
-    "background_loop",
     "publish_flags",
     "open_flag_counts",
     "Student",

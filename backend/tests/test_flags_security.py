@@ -7,7 +7,7 @@ import json
 import time
 import uuid
 
-from .conftest import PRINCIPAL_PW, kh, login
+from .conftest import accept_link, PRINCIPAL_PW, kh, login
 
 
 def manual(client, kiosk, etype, first, last, dest=None):
@@ -109,7 +109,7 @@ def test_extended_duration_flag(client, school):
 
 
 def test_tenant_isolation(client, school, super_headers):
-    other = client.post("/api/v1/admin/schools", headers=super_headers,
+    other = client.post(f"/api/v1/organizations/{school['org_id']}/locations", headers=super_headers,
                         json={"name": f"Other School {uuid.uuid4().hex[:6]}"}).json()
     th = school["teacher"]
     assert client.get(f"/api/v1/schools/{other['id']}/classrooms", headers=th).status_code == 404
@@ -138,15 +138,21 @@ def test_auth_hardening(client, school):
     assert r.status_code == 422
 
 
+def test_production_password_hashing_is_strong():
+    from .conftest import PRODUCTION_HASHER as h
+
+    assert h.hash("x").startswith("$argon2id$")
+    assert h.memory_cost >= 65536 and h.time_cost >= 3 and h.parallelism >= 4
+
+
 def test_mfa_flow(client, super_headers):
     import pyotp
 
     email = f"mfa{uuid.uuid4().hex[:6]}@t.test"
     pw = "Mfa-User-Pass-1!"
-    sch = client.post("/api/v1/admin/schools", headers=super_headers, json={
-        "name": f"MFA School {uuid.uuid4().hex[:5]}", "principal_email": email, "principal_name": "M F A",
-        "principal_password": pw}).json()
-    assert sch["id"]
+    org = client.post("/api/v1/organizations", headers=super_headers, json={
+        "name": f"MFA Board {uuid.uuid4().hex[:5]}", "admin_email": email, "admin_name": "M F A"}).json()
+    accept_link(client, org["password_link"], pw)
     h = login(client, email, pw)
     secret = client.post("/api/v1/auth/mfa/enroll", headers=h).json()["secret"]
     assert client.post("/api/v1/auth/mfa/confirm", headers=h, json={"code": pyotp.TOTP(secret).now()}).status_code == 204
@@ -200,18 +206,18 @@ def test_stripe_webhook_updates_status_without_blocking_kiosks(client, school):
     r = client.post("/api/v1/billing/webhook", content=payload, headers={"Stripe-Signature": _stripe_sig(payload)})
     assert r.status_code == 200, r.text
     st = client.get("/api/v1/billing/status", headers=school["principal"]).json()
-    assert st["subscription_status"] == "active" and st["banner"] is False
+    assert st["subscription_status"] == "active" and st["state"] == "ACTIVE" and st["paid_by"] == "stripe"
     dup = client.post("/api/v1/billing/webhook", content=payload, headers={"Stripe-Signature": _stripe_sig(payload)})
     assert dup.json().get("duplicate") is True
 
     fail = {"id": f"evt_{uuid.uuid4().hex}", "object": "event", "type": "invoice.payment_failed",
-            "data": {"object": {"id": "in_1", "object": "invoice", "customer": "cus_123", "subscription": "sub_123"}}}
+            "data": {"object": {"id": "in_1", "object": "invoice", "customer": "cus_123", "subscription": "sub_123", "status": "open", "attempted": True}}}
     p2 = json.dumps(fail)
     client.post("/api/v1/billing/webhook", content=p2, headers={"Stripe-Signature": _stripe_sig(p2)})
     st = client.get("/api/v1/billing/status", headers=school["principal"]).json()
-    assert st["subscription_status"] == "past_due" and st["banner"] is True
+    assert st["subscription_status"] == "past_due" and st["state"] == "GRACE" and st["days_left"] == 7
 
-    # Safety-first grace policy: kiosks and locator keep working while past_due
+    # During the grace period kiosks and the locator keep working
     manual(client, school["k205"], "SIGN_IN", "Grace", "Policy")
     assert client.get(f"/api/v1/schools/{sid}/locate", params={"q": "grace"}, headers=school["teacher"]).json()
 
@@ -225,8 +231,9 @@ def test_stripe_webhook_updates_status_without_blocking_kiosks(client, school):
 
 def test_supersudo_overview(client, school, super_headers):
     ov = client.get("/api/v1/admin/overview", headers=super_headers).json()
-    assert ov["schools_total"] >= 1
-    assert any(s["id"] == school["id"] and s["kiosks_total"] == 2 for s in ov["schools"])
+    assert ov["organizations"] >= 1 and ov["locations"] >= 1
+    mine = next(s for s in ov["unpaid_locations"] if s["id"] == school["id"])
+    assert mine["kiosks_total"] == 2 and mine["billing"]["state"] == "GRACE" and mine["organization_name"] == f"District Board {school['n']}"
 
 
 def test_posix_tz():

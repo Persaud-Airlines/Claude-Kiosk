@@ -1,6 +1,7 @@
 """Staff authentication: Argon2id passwords, JWT access + rotating refresh cookie, TOTP MFA, lockout."""
 from __future__ import annotations
 
+import hashlib
 import secrets
 import uuid
 from datetime import timedelta
@@ -16,7 +17,7 @@ from ..core.audit import audit
 from ..core.config import get_settings
 from ..core.database import get_db
 from ..core.deps import get_current_user
-from ..core.rate_limit import enforce
+from ..core.rate_limit import ADDRESS_CEILING, enforce, enforce_each
 from ..core.security import (
     as_utc,
     create_token,
@@ -30,7 +31,7 @@ from ..core.security import (
     verify_password,
     verify_totp,
 )
-from ..models import Role, School, User
+from ..models import OrganizationBoard, Role, School, User
 from ..services import google_oauth
 from ..schemas import (
     LoginRequest,
@@ -38,6 +39,9 @@ from ..schemas import (
     MfaEnrollResponse,
     MfaVerifyRequest,
     PasswordChange,
+    SetPassword,
+    SetPasswordCheck,
+    SetPasswordInfo,
     TokenResponse,
     UserOut,
 )
@@ -84,8 +88,8 @@ def _issue(user: User, response: Response) -> TokenResponse:
 @router.post("/login", response_model=TokenResponse)
 async def login(body: LoginRequest, request: Request, response: Response, db: AsyncSession = Depends(get_db)):
     s = get_settings()
-    enforce(request, "auth", s.rate_limit_auth_per_minute)
     email = body.email.lower().strip()
+    enforce_each(request, "auth", s.rate_limit_auth_per_minute, email)
     user = (await db.execute(select(User).where(func.lower(User.email) == email))).scalar_one_or_none()
     now = utcnow()
     generic = HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid email or password")
@@ -124,7 +128,6 @@ async def login(body: LoginRequest, request: Request, response: Response, db: As
 
 @router.post("/mfa/verify", response_model=TokenResponse)
 async def mfa_verify(body: MfaVerifyRequest, request: Request, response: Response, db: AsyncSession = Depends(get_db)):
-    enforce(request, "auth", get_settings().rate_limit_auth_per_minute)
     mfa_token = body.mfa_token or request.cookies.get(MFA_COOKIE)
     if not mfa_token:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "MFA session expired; sign in again")
@@ -133,6 +136,8 @@ async def mfa_verify(body: MfaVerifyRequest, request: Request, response: Respons
         user = await db.get(User, uuid.UUID(payload["sub"]))
     except (jwt.PyJWTError, ValueError):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "MFA session expired; sign in again")
+    # Per account, wherever the attempts come from: six digits must not be guessable by spreading the guesses out.
+    enforce_each(request, "mfa", 10, payload["sub"])
     if user is None or not user.is_active or payload.get("ver") != user.token_version or not user.mfa_secret:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "MFA session invalid")
     if not verify_totp(user.mfa_secret, body.code):
@@ -152,9 +157,9 @@ async def refresh(
     dt_refresh: str | None = Cookie(default=None),
     db: AsyncSession = Depends(get_db),
 ):
-    enforce(request, "auth-refresh", 60)
     if not dt_refresh:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "No session")
+    enforce_each(request, "auth-refresh", 60, hashlib.sha256(dt_refresh.encode()).hexdigest())
     try:
         payload = decode_token(dt_refresh, "refresh")
         user = await db.get(User, uuid.UUID(payload["sub"]))
@@ -197,6 +202,47 @@ async def change_password(
     user.token_version += 1  # revoke all other sessions
     await audit(db, "PASSWORD_CHANGED", request=request, actor_user_id=user.id, school_id=user.school_id)
     await db.commit()
+
+
+# ------------------------------------------------------------------- one-time links to choose a password
+async def _link_owner(token: str, db: AsyncSession) -> User:
+    gone = HTTPException(status.HTTP_410_GONE, "This link has expired or was already used. Ask for a new one")
+    try:
+        payload = decode_token(token, "set_password")
+        user = await db.get(User, uuid.UUID(payload["sub"]))
+    except (jwt.PyJWTError, ValueError):
+        raise gone
+    if user is None or not user.is_active or payload.get("ver") != user.token_version:
+        raise gone
+    return user
+
+
+@router.post("/set-password/check", response_model=SetPasswordInfo)
+async def check_password_link(body: SetPasswordCheck, request: Request, db: AsyncSession = Depends(get_db)):
+    enforce(request, "auth-address", ADDRESS_CEILING)
+    user = await _link_owner(body.token, db)
+    return SetPasswordInfo(email=user.email, full_name=user.full_name)
+
+
+@router.post("/set-password", status_code=204)
+async def set_password(body: SetPassword, request: Request, db: AsyncSession = Depends(get_db)):
+    """Opened from a one-time link. Using it signs the person out everywhere else and ends the link."""
+    enforce(request, "auth-address", ADDRESS_CEILING)
+    user = await _link_owner(body.token, db)
+    if err := validate_password_strength(body.new_password):
+        raise HTTPException(422, err)
+    user.password_hash = hash_password(body.new_password)
+    user.token_version += 1
+    user.failed_login_count = 0
+    user.locked_until = None
+    await audit(db, "PASSWORD_CHANGED", request=request, actor_user_id=user.id, school_id=user.school_id, details={"by": "link"})
+    await db.commit()
+
+
+@router.get("/providers")
+async def sign_in_providers():
+    """Which sign-in buttons the login page should show."""
+    return {"password": True, "google": google_oauth.configured()}
 
 
 @router.post("/mfa/enroll", response_model=MfaEnrollResponse)
@@ -245,8 +291,8 @@ def _login_redirect(error: str | None = None) -> RedirectResponse:
 async def google_start(request: Request, next: str = "/app/"):
     """Starts Google sign-in. Staff accounts only; the platform operator uses password + authenticator app."""
     if not google_oauth.configured():
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Google sign-in is not configured")
-    enforce(request, "auth", get_settings().rate_limit_auth_per_minute)
+        return _login_redirect("google_not_configured")
+    enforce(request, "auth-address", ADDRESS_CEILING)
     safe_next = next if next in SAFE_NEXT else "/app/"
     verifier, challenge = google_oauth.new_pkce()
     state = secrets.token_urlsafe(32)
@@ -268,7 +314,7 @@ async def google_callback(
     dt_oauth: str | None = Cookie(default=None),
     db: AsyncSession = Depends(get_db),
 ):
-    enforce(request, "auth", get_settings().rate_limit_auth_per_minute)
+    enforce(request, "auth-address", ADDRESS_CEILING)
     if error or not code:
         return _login_redirect("google_cancelled")
     if not dt_oauth:
@@ -300,9 +346,14 @@ async def google_callback(
         return _login_redirect("use_password_login")
     if not user.is_active:
         return _login_redirect("account_disabled")
-    school = await db.get(School, user.school_id) if user.school_id else None
+    # A school decides for its staff, an organization for its own administrators.
+    tenant: School | OrganizationBoard | None = None
+    if user.school_id:
+        tenant = await db.get(School, user.school_id)
+    elif user.organization_id:
+        tenant = await db.get(OrganizationBoard, user.organization_id)
     domain = email.rsplit("@", 1)[-1]
-    if school is None or domain not in [d.lower() for d in (school.allowed_email_domains or [])]:
+    if tenant is None or domain not in [d.lower() for d in (tenant.allowed_email_domains or [])]:
         await audit(db, "LOGIN_FAILED", request=request, actor_user_id=user.id, school_id=user.school_id,
                     details={"reason": "domain_not_allowed", "provider": "google"}, commit=True)
         return _login_redirect("google_domain_not_allowed")

@@ -1,8 +1,14 @@
-"""FastAPI dependencies: authenticated staff users, RBAC, tenant scoping, kiosk devices."""
+"""FastAPI dependencies: authenticated staff users, RBAC, tenant scoping, kiosk devices.
+
+Who can reach what:
+  * Student records (students, sign-ins, flags, accommodations, live feed, staff list, audit log): only the school's
+    own staff. The platform operator and organization admins are refused, always.
+  * Locations, rooms, kiosks and billing: the school's administrators, its organization, and the platform operator.
+"""
 from __future__ import annotations
 
 import uuid
-from collections.abc import Iterable
+from datetime import timedelta
 
 import jwt
 from fastapi import Depends, Header, HTTPException, Request, status
@@ -10,18 +16,21 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..models import KioskDevice, PairingStatus, Role, School, User
+from ..models import KioskDevice, OrganizationBoard, PairingStatus, Role, School, User
 from .config import get_settings
 from .database import get_db
 from .rate_limit import enforce
-from .security import decode_token, hash_device_token, utcnow
+from .security import as_utc, decode_token, hash_device_token, utcnow
 
 bearer = HTTPBearer(auto_error=False)
 
-# The platform operator (SUPERSUDO) is deliberately NOT a school role: it never reads or changes
-# school records. It has its own routes (/api/v1/admin/*) and billing status only.
+# SUPERSUDO and ORG_ADMIN are deliberately NOT school roles: they never read or change student records.
 ADMIN_ROLES = {Role.PRINCIPAL, Role.SCHOOL_ADMIN}
 STAFF_ROLES = ADMIN_ROLES | {Role.TEACHER}
+# May see locations, rooms and kiosks (each limited to its own scope by get_location).
+FLEET_ROLES = ADMIN_ROLES | {Role.SUPERSUDO, Role.ORG_ADMIN}
+
+DEVICE_REVOKED = "device_revoked"  # kiosks erase themselves only when they read exactly this
 
 
 async def get_current_user(
@@ -59,6 +68,8 @@ def require_roles(*roles: Role):
 require_staff = require_roles(*STAFF_ROLES)
 require_admin = require_roles(*ADMIN_ROLES)
 require_supersudo = require_roles(Role.SUPERSUDO)
+require_org_access = require_roles(Role.SUPERSUDO, Role.ORG_ADMIN)
+require_fleet = require_roles(*FLEET_ROLES)
 
 
 def is_admin(user: User) -> bool:
@@ -67,8 +78,8 @@ def is_admin(user: User) -> bool:
 
 def resolve_school_id(user: User, requested: uuid.UUID | None) -> uuid.UUID:
     """Tenant isolation: school users are hard-pinned to their own school."""
-    if user.role == Role.SUPERSUDO:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Platform operators cannot access school records")
+    if user.role not in STAFF_ROLES:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the school's own staff can access school records")
     if user.school_id is None:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "User is not assigned to a school")
     if requested is not None and requested != user.school_id:
@@ -76,18 +87,32 @@ def resolve_school_id(user: User, requested: uuid.UUID | None) -> uuid.UUID:
     return user.school_id
 
 
-def resolve_billing_school_id(user: User, requested: uuid.UUID | None) -> uuid.UUID:
-    """Billing status is the only school-level data the platform operator may see."""
-    if user.role == Role.SUPERSUDO:
-        if requested is None:
-            raise HTTPException(status.HTTP_400_BAD_REQUEST, "school_id is required for SUPERSUDO requests")
-        return requested
-    return resolve_school_id(user, requested)
+async def get_location(db: AsyncSession, user: User, school_id: uuid.UUID) -> School:
+    """A school whose rooms, kiosks and billing this user may see. Never a permission to read student records."""
+    school = await db.get(School, school_id)
+    if school is not None:
+        if user.role == Role.SUPERSUDO:
+            return school
+        if user.role == Role.ORG_ADMIN and user.organization_id and school.board_id == user.organization_id:
+            return school
+        if user.role in ADMIN_ROLES and school.id == user.school_id:
+            return school
+    # 404 rather than 403 avoids confirming that another tenant's school exists
+    raise HTTPException(status.HTTP_404_NOT_FOUND, "Location not found")
+
+
+async def get_organization(db: AsyncSession, user: User, organization_id: uuid.UUID) -> OrganizationBoard:
+    org = await db.get(OrganizationBoard, organization_id)
+    if org is not None and (
+        user.role == Role.SUPERSUDO or (user.role == Role.ORG_ADMIN and org.id == user.organization_id)
+    ):
+        return org
+    raise HTTPException(status.HTTP_404_NOT_FOUND, "Organization not found")
 
 
 def ensure_same_school(user: User, school_id: uuid.UUID | None) -> None:
-    if user.role == Role.SUPERSUDO:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Platform operators cannot access school records")
+    if user.role not in STAFF_ROLES:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the school's own staff can access school records")
     if school_id is None or school_id != user.school_id:
         # 404 rather than 403 avoids leaking existence of other tenants' resources
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found")
@@ -114,12 +139,11 @@ async def get_paired_device(
         await db.execute(select(KioskDevice).where(KioskDevice.api_token_hash == token_hash))
     ).scalar_one_or_none()
     if device is None or device.pairing_status != PairingStatus.paired or device.classroom_id is None:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Device not paired or token revoked")
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, DEVICE_REVOKED)
     if x_device_uid and x_device_uid != device.device_uid:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Device identity mismatch")
-    device.last_seen_at = utcnow()
+    request.state.previous_seen_at = device.last_seen_at
+    # Card frames arrive several times a second; writing each one to the database would only slow down sign-ins.
+    if device.last_seen_at is None or utcnow() - as_utc(device.last_seen_at) > timedelta(seconds=10):
+        device.last_seen_at = utcnow()
     return device
-
-
-def only_fields(obj: dict, fields: Iterable[str]) -> dict:
-    return {k: obj[k] for k in fields if k in obj}

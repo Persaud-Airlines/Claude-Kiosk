@@ -30,6 +30,12 @@ from ..core.config import get_settings
 
 log = logging.getLogger("detechtive.ocr")
 
+# Tesseract starts one thread per CPU core for every scan. When two kiosks scan at the same moment those threads fight
+# each other: two scans took 39 seconds instead of 0.7. One thread each is as fast alone and scales with the cores.
+# Must be set before Tesseract starts; it inherits this process's environment.
+os.environ.setdefault("OMP_THREAD_LIMIT", "1")
+READ_TIMEOUT_SECONDS = 4  # per pass (at most two); kiosks give up after 9 seconds
+
 CARD_ASPECT = 85.6 / 54.0
 WARP_W, WARP_H = 1000, int(1000 / CARD_ASPECT)
 
@@ -109,11 +115,16 @@ class TesseractEngine:
             pytesseract.pytesseract.tesseract_cmd = cmd
         self._pt = pytesseract
         pytesseract.get_tesseract_version()  # raises if binary missing
+        installed = set(pytesseract.get_languages(config=""))
+        wanted = [x for x in get_settings().tesseract_lang.replace(" ", "").split("+") if x]
+        if missing := [x for x in wanted if x not in installed]:
+            log.warning("Tesseract language data not installed, ignored: %s", ", ".join(missing))
+        self._lang = "+".join(x for x in wanted if x in installed) or "eng"
 
     def read(self, image: np.ndarray) -> list[OcrLine]:
         data = self._pt.image_to_data(
-            image, lang=os.environ.get("TESSERACT_LANG", "eng"), config="--oem 1 --psm 11",
-            output_type=self._pt.Output.DICT,
+            image, lang=self._lang, config="--oem 1 --psm 11", output_type=self._pt.Output.DICT,
+            timeout=READ_TIMEOUT_SECONDS,
         )
         # psm 11 returns sparse words; regroup into lines by block/par/line and vertical proximity
         groups: dict[tuple[int, int, int], list[int]] = {}
@@ -307,9 +318,26 @@ def enhance(card: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     l_ch = clahe.apply(l_ch)
     enhanced = cv2.cvtColor(cv2.merge((l_ch, a_ch, b_ch)), cv2.COLOR_LAB2BGR)
     gray = cv2.cvtColor(enhanced, cv2.COLOR_BGR2GRAY)
-    gray = cv2.fastNlMeansDenoising(gray, None, 7, 7, 21)
+    if noise_level(gray) > NOISY:
+        gray = cv2.fastNlMeansDenoising(gray, None, 7, 7, 21)  # best on grainy images, but 20x slower
+    else:
+        gray = cv2.bilateralFilter(gray, 7, 35, 35)
     thresh = cv2.adaptiveThreshold(gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C, cv2.THRESH_BINARY, 31, 12)
     return gray, thresh
+
+
+# Measured on 640x480 test cards: clean images 0.3, grainy ones 1.2.
+NOISY = 0.9
+# Measured: in focus 15 to 40; soft focus is still read reliably at 4; nothing is readable at 2.
+MIN_SHARPNESS = 3.0
+
+
+def noise_level(gray: np.ndarray) -> float:
+    """Standard deviation of the image noise (Immerkaer 1996); edges and flat areas cancel out."""
+    kernel = np.array([[1, -2, 1], [-2, 4, -2], [1, -2, 1]], dtype=np.float32)
+    h, w = gray.shape[:2]
+    response = np.abs(cv2.filter2D(gray, cv2.CV_32F, kernel)).sum()
+    return float(response * np.sqrt(np.pi / 2) / (6 * (w - 2) * (h - 2)))
 
 
 def card_sharpness(gray: np.ndarray) -> float:
@@ -409,7 +437,8 @@ def extract_names(lines: list[OcrLine]) -> list[NameCandidate]:
     if first_val and last_val:
         cands.append(NameCandidate(first_val, last_val, min(1.0, min(first_conf, last_conf) * 0.95 + 0.1), "label:split"))
 
-    for ln, txt in zip(lines, texts):
+    single_line: dict[int, NameCandidate] = {}
+    for idx, (ln, txt) in enumerate(zip(lines, texts)):
         if ":" in txt:
             continue
         if "," in txt:
@@ -427,8 +456,9 @@ def extract_names(lines: list[OcrLine]) -> list[NameCandidate]:
         if not split:
             continue
         size_bonus = 0.15 * (ln.height / max_h)
-        case_bonus = 0.05 if all(t[0].isupper() for t in raw if t.lower() not in NAME_PARTICLES) else 0.0
-        cands.append(NameCandidate(split[0], split[1], min(1.0, ln.confidence * 0.8 + size_bonus + case_bonus), "line"))
+        capitalised = all(t[0].isupper() for t in raw if t.lower() not in NAME_PARTICLES)
+        score = min(1.0, ln.confidence * 0.8 + size_bonus + 0.05) if capitalised else (ln.confidence * 0.8 + size_bonus) * 0.6
+        single_line[idx] = NameCandidate(split[0], split[1], score, "line")  # a lower-case "name" is usually noise
     # Stacked layout: first name on one line, surname directly below in the same large type.
     for i in range(len(lines) - 1):
         a, b = lines[i], lines[i + 1]
@@ -441,6 +471,9 @@ def extract_names(lines: list[OcrLine]) -> list[NameCandidate]:
             continue
         size_bonus = 0.15 * (min(a.height, b.height) / max_h)
         cands.append(NameCandidate(ta[0], " ".join(tb), min(1.0, min(a.confidence, b.confidence) * 0.8 + size_bonus), "stacked"))
+        if tb[0].lower() in NAME_PARTICLES:
+            single_line.pop(i + 1, None)  # "Noah" above "Van Dijk": the second line is a surname, not a person called Van
+    cands += single_line.values()
     cands.sort(key=lambda c: c.score, reverse=True)
     return cands
 
@@ -487,7 +520,7 @@ def analyze_card_image(data: bytes) -> OcrResult:
         os.makedirs(debug_dir, exist_ok=True)
         cv2.imwrite(os.path.join(debug_dir, f"{uuid.uuid4().hex}_card.jpg"), card)
 
-    if card_sharpness(gray) < 15.0:
+    if card_sharpness(gray) < MIN_SHARPNESS:
         return _done(OcrResult(False, card_found=card_found, reason="image_too_blurry"))
 
     qr = decode_qr(card)
@@ -498,12 +531,17 @@ def analyze_card_image(data: bytes) -> OcrResult:
     if engine is None:
         return _done(OcrResult(False, card_found=card_found, reason="ocr_engine_unavailable"))
 
-    lines = engine.read(gray)
-    cands = extract_names(lines)
-    if not cands or cands[0].score < 0.75:
-        alt = engine.read(thresh)
-        cands = sorted(cands + extract_names(alt), key=lambda c: c.score, reverse=True)
-        lines = lines + alt
+    try:
+        lines = engine.read(gray)
+        cands = extract_names(lines)
+        nothing_there = not lines and not card_found  # an empty tray, which waiting kiosks send all day
+        if not nothing_there and (not cands or cands[0].score < 0.75):
+            alt = engine.read(thresh)
+            cands = sorted(cands + extract_names(alt), key=lambda c: c.score, reverse=True)
+            lines = lines + alt
+    except Exception as exc:  # noqa: BLE001 - a failed read is a missed frame; the kiosk sends the next one
+        log.warning("card read failed (%s): %s", engine.name, exc)
+        return _done(OcrResult(False, card_found=card_found, engine=engine.name, reason="ocr_failed"))
     number = extract_student_number(lines)
     if not cands:
         return _done(OcrResult(False, student_number=number, card_found=card_found, engine=engine.name,

@@ -59,7 +59,8 @@ class TZDateTime(TypeDecorator):
 
 
 class Role(str, enum.Enum):
-    SUPERSUDO = "SUPERSUDO"
+    SUPERSUDO = "SUPERSUDO"  # platform operator (DE-TECH-TIVE)
+    ORG_ADMIN = "ORG_ADMIN"  # organization / school board: its locations, kiosks and billing, never student records
     PRINCIPAL = "PRINCIPAL"
     SCHOOL_ADMIN = "SCHOOL_ADMIN"
     TEACHER = "TEACHER"
@@ -79,6 +80,45 @@ class PairingStatus(str, enum.Enum):
     unpaired = "unpaired"
     paired = "paired"
     revoked = "revoked"
+
+
+class CommandType(str, enum.Enum):
+    RESTART = "RESTART"
+    IDENTIFY = "IDENTIFY"  # the kiosk shows its name and serial number so staff can find the right unit
+    FACTORY_RESET = "FACTORY_RESET"
+
+
+class CommandStatus(str, enum.Enum):
+    PENDING = "PENDING"  # waiting for the kiosk's next check-in
+    DELIVERED = "DELIVERED"  # handed to the kiosk, not confirmed yet
+    SUCCEEDED = "SUCCEEDED"
+    FAILED = "FAILED"
+    EXPIRED = "EXPIRED"
+    CANCELLED = "CANCELLED"
+
+
+class PaymentSource(str, enum.Enum):
+    STRIPE = "STRIPE"
+    MANUAL = "MANUAL"  # cheque, bank transfer, ... recorded by the platform operator
+
+
+class PaymentStatus(str, enum.Enum):
+    OPEN = "OPEN"
+    PAID = "PAID"
+    FAILED = "FAILED"
+    PARTIALLY_REFUNDED = "PARTIALLY_REFUNDED"
+    REFUNDED = "REFUNDED"
+    VOID = "VOID"
+    UNCOLLECTIBLE = "UNCOLLECTIBLE"
+
+
+class PaymentMethod(str, enum.Enum):
+    STRIPE = "STRIPE"
+    CHEQUE = "CHEQUE"
+    BANK_TRANSFER = "BANK_TRANSFER"
+    CASH = "CASH"
+    COMPLIMENTARY = "COMPLIMENTARY"
+    OTHER = "OTHER"
 
 
 class EventType(str, enum.Enum):
@@ -118,9 +158,18 @@ def _enum(e: type[enum.Enum], name: str) -> Enum:
 
 
 class OrganizationBoard(Base):
+    """A customer of the platform: a school board, or a single independent school. Owns one or more locations."""
+
     __tablename__ = "organizations_boards"
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     name: Mapped[str] = mapped_column(String(200), unique=True)
+    contact_name: Mapped[str | None] = mapped_column(String(200))
+    contact_email: Mapped[str | None] = mapped_column(String(320))
+    contact_phone: Mapped[str | None] = mapped_column(String(40))
+    notes: Mapped[str | None] = mapped_column(Text)  # the platform operator's private notes
+    # The organization pays for its locations: one Stripe customer, one subscription per location.
+    stripe_customer_id: Mapped[str | None] = mapped_column(String(64), index=True)
+    allowed_email_domains: Mapped[list[str]] = mapped_column(JSON, default=list)  # Google sign-in for its admins
     created_at: Mapped[datetime] = mapped_column(TZDateTime, default=utcnow)
 
     schools: Mapped[list[School]] = relationship(back_populates="board")
@@ -139,6 +188,11 @@ class School(Base):
         _enum(SubscriptionStatus, "subscription_status"), default=SubscriptionStatus.none
     )
     subscription_current_period_end: Mapped[datetime | None] = mapped_column(TZDateTime)
+    cancel_at_period_end: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Coverage bought outside Stripe (cheque, bank transfer). Independent of the Stripe status: either one counts.
+    paid_until: Mapped[datetime | None] = mapped_column(TZDateTime)
+    monthly_amount_cents: Mapped[int | None] = mapped_column(Integer)  # what this location pays per month
+    billing_currency: Mapped[str | None] = mapped_column(String(3))
     kiosk_destinations_json: Mapped[list[str]] = mapped_column(JSON, default=lambda: list(DEFAULT_DESTINATIONS))
     flag_threshold_count: Mapped[int] = mapped_column(Integer, default=3)  # sign-outs per day
     flag_threshold_weekly_count: Mapped[int] = mapped_column(Integer, default=8)  # sign-outs per week
@@ -181,6 +235,9 @@ class User(Base):
     full_name: Mapped[str] = mapped_column(String(200))
     role: Mapped[Role] = mapped_column(_enum(Role, "user_role"))
     school_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("schools.id", ondelete="CASCADE"), index=True)
+    organization_id: Mapped[uuid.UUID | None] = mapped_column(  # ORG_ADMIN accounts only
+        ForeignKey("organizations_boards.id", ondelete="CASCADE"), index=True
+    )
     mfa_secret: Mapped[str | None] = mapped_column(EncryptedText)
     mfa_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
     google_subject: Mapped[str | None] = mapped_column(String(255), unique=True)  # Google account id (sub)
@@ -195,7 +252,11 @@ class User(Base):
 class KioskDevice(Base):
     __tablename__ = "kiosk_devices"
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    # Random identity created at setup; a factory reset makes a new one.
     device_uid: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    # Burned into the chip at the factory, so it stays the same for the life of the unit (e.g. EDU-44BD8DF754D8).
+    serial_number: Mapped[str | None] = mapped_column(String(40), index=True)
+    name: Mapped[str | None] = mapped_column(String(60))  # chosen by staff, e.g. "Front hallway"
     school_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("schools.id", ondelete="SET NULL"), index=True)
     classroom_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("classrooms.id", ondelete="SET NULL"))
     pairing_code: Mapped[str | None] = mapped_column(String(9), index=True)
@@ -212,12 +273,35 @@ class KioskDevice(Base):
     ip_address: Mapped[str | None] = mapped_column(String(64))
     wifi_rssi: Mapped[int | None] = mapped_column(Integer)
     offline_queue_depth: Mapped[int] = mapped_column(Integer, default=0)
+    camera_connected: Mapped[bool | None] = mapped_column(Boolean)
+    uptime_seconds: Mapped[int | None] = mapped_column(Integer)
+    reset_reason: Mapped[str | None] = mapped_column(String(32))  # why it last started (power on, crash, ...)
+    capabilities: Mapped[list[str]] = mapped_column(JSON, default=list)  # remote commands this firmware understands
     paired_at: Mapped[datetime | None] = mapped_column(TZDateTime)
     paired_by_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     created_at: Mapped[datetime] = mapped_column(TZDateTime, default=utcnow)
 
     classroom: Mapped[Classroom | None] = relationship()
     school: Mapped[School | None] = relationship()
+
+
+class KioskCommand(Base):
+    """A remote command for one kiosk. Handed over in the heartbeat response and confirmed by the kiosk."""
+
+    __tablename__ = "kiosk_commands"
+    __table_args__ = (Index("ix_kiosk_commands_device_status", "kiosk_device_id", "status"),)
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    kiosk_device_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("kiosk_devices.id", ondelete="CASCADE"))
+    school_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("schools.id", ondelete="CASCADE"), index=True)
+    command: Mapped[CommandType] = mapped_column(_enum(CommandType, "command_type"))
+    status: Mapped[CommandStatus] = mapped_column(_enum(CommandStatus, "command_status"), default=CommandStatus.PENDING)
+    requested_by_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    requested_by_role: Mapped[Role] = mapped_column(_enum(Role, "user_role"))
+    created_at: Mapped[datetime] = mapped_column(TZDateTime, default=utcnow)
+    expires_at: Mapped[datetime] = mapped_column(TZDateTime)
+    delivered_at: Mapped[datetime | None] = mapped_column(TZDateTime)
+    completed_at: Mapped[datetime | None] = mapped_column(TZDateTime)
+    result_message: Mapped[str | None] = mapped_column(String(200))
 
 
 class Student(Base):
@@ -337,6 +421,8 @@ class SecurityAuditLog(Base):
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     actor_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     actor_device_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("kiosk_devices.id", ondelete="SET NULL"))
+    # Filled in when the account or kiosk is deleted, so its past entries stay attributable.
+    actor_name: Mapped[str | None] = mapped_column(String(200))
     school_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("schools.id", ondelete="SET NULL"))
     action: Mapped[str] = mapped_column(String(64), index=True)
     target_resource: Mapped[str | None] = mapped_column(String(300))
@@ -353,3 +439,42 @@ class StripeWebhookEvent(Base):
     id: Mapped[str] = mapped_column(String(80), primary_key=True)
     event_type: Mapped[str] = mapped_column(String(80))
     received_at: Mapped[datetime] = mapped_column(TZDateTime, default=utcnow)
+
+
+class Payment(Base):
+    """One invoice or payment for one location.
+
+    This is the platform operator's financial history. It keeps its own copy of the organization and location
+    names and is never erased by record retention or by deleting a school.
+    """
+
+    __tablename__ = "payments"
+    __table_args__ = (
+        Index("ix_payments_org_issued", "organization_id", "issued_at"),
+        Index("ix_payments_school_issued", "school_id", "issued_at"),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
+    organization_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("organizations_boards.id", ondelete="SET NULL"))
+    school_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("schools.id", ondelete="SET NULL"))
+    organization_name: Mapped[str | None] = mapped_column(String(200))
+    school_name: Mapped[str | None] = mapped_column(String(200))
+    source: Mapped[PaymentSource] = mapped_column(_enum(PaymentSource, "payment_source"))
+    status: Mapped[PaymentStatus] = mapped_column(_enum(PaymentStatus, "payment_status"), index=True)
+    method: Mapped[PaymentMethod] = mapped_column(_enum(PaymentMethod, "payment_method"))
+    currency: Mapped[str] = mapped_column(String(3))
+    amount_due_cents: Mapped[int] = mapped_column(Integer, default=0)
+    amount_paid_cents: Mapped[int] = mapped_column(Integer, default=0)
+    amount_refunded_cents: Mapped[int] = mapped_column(Integer, default=0)
+    reference: Mapped[str | None] = mapped_column(String(100))  # invoice number, or cheque / transfer reference
+    note: Mapped[str | None] = mapped_column(String(500))
+    period_start: Mapped[datetime | None] = mapped_column(TZDateTime)
+    period_end: Mapped[datetime | None] = mapped_column(TZDateTime)
+    issued_at: Mapped[datetime] = mapped_column(TZDateTime, default=utcnow, index=True)
+    paid_at: Mapped[datetime | None] = mapped_column(TZDateTime)
+    next_attempt_at: Mapped[datetime | None] = mapped_column(TZDateTime)  # when Stripe retries a failed payment
+    stripe_invoice_id: Mapped[str | None] = mapped_column(String(80), unique=True)
+    stripe_payment_intent_id: Mapped[str | None] = mapped_column(String(80), index=True)
+    invoice_url: Mapped[str | None] = mapped_column(Text)
+    invoice_pdf_url: Mapped[str | None] = mapped_column(Text)
+    recorded_by_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+    created_at: Mapped[datetime] = mapped_column(TZDateTime, default=utcnow)

@@ -20,11 +20,11 @@ from .core.fsutil import restrict_to_owner
 from .core.database import get_engine, get_sessionmaker
 from .core.security import hash_password
 from .models import Role, User
-from .routers import admin, auth, billing, exemptions, kiosk, kiosks, schools, students, users, ws
-from .services import flagging
+from .routers import admin, auth, billing, exemptions, kiosk, kiosks, organizations, payments, schools, students, users, ws
+from .services import maintenance
 
 log = logging.getLogger("detechtive")
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 
 def run_migrations() -> None:
@@ -77,7 +77,7 @@ async def lifespan(app: FastAPI):
     stop = asyncio.Event()
     task = None
     if s.environment != "test":
-        task = asyncio.create_task(flagging.background_loop(stop))
+        task = asyncio.create_task(maintenance.background_loop(stop))
     yield
     stop.set()
     if task:
@@ -88,7 +88,7 @@ def create_app() -> FastAPI:
     s = get_settings()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     app = FastAPI(
-        title="DE-TECH-TIVE TECHNOLOGIES Inc API",
+        title="EduSafe API (DE-TECH-TIVE TECHNOLOGIES Inc)",
         version=VERSION,
         lifespan=lifespan,
         docs_url=None if s.is_production else "/api/docs",
@@ -129,7 +129,7 @@ def create_app() -> FastAPI:
         log.exception("Unhandled error on %s %s", request.method, request.url.path)
         return JSONResponse({"detail": "Internal server error"}, status_code=500)
 
-    for r in (auth, kiosk, kiosks, schools, students, exemptions, users, billing, admin, ws):
+    for r in (auth, kiosk, kiosks, organizations, payments, schools, students, exemptions, users, billing, admin, ws):
         app.include_router(r.router)
 
     @app.get("/api/health", tags=["health"])

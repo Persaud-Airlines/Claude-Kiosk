@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import secrets
+import uuid
 from datetime import timedelta
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, status
@@ -14,7 +16,7 @@ from ..core.audit import audit
 from ..core.config import get_settings
 from ..core.database import get_db
 from ..core.deps import get_paired_device
-from ..core.rate_limit import client_ip, enforce
+from ..core.rate_limit import client_ip, enforce, enforce_each
 from ..core.security import (
     as_utc,
     constant_time_equals,
@@ -25,6 +27,7 @@ from ..core.security import (
 )
 from ..models import CardScanSession, Classroom, EventType, KioskDevice, PairingStatus, School, Student
 from ..schemas import (
+    CommandAck,
     HeartbeatRequest,
     KioskBatchIn,
     KioskConfig,
@@ -33,17 +36,20 @@ from ..schemas import (
     PairInitRequest,
     PairInitResponse,
     PairStatusResponse,
+    PendingCommand,
     PinVerifyRequest,
     ScanResponse,
 )
 from ..services.billing_policy import kiosks_restricted
+from ..services.fleet import acknowledge, emergency_of, next_command, unbind
 from ..services.events import EventRejected, broadcast_event, record_event
 from ..services.ocr import analyze_card_image
 from ..services.students import clean_person_name, find_student, fuzzy_roster_match
 from ..services.timeutil import format_local, posix_tz_for
 
 router = APIRouter(prefix="/api/v1/kiosk", tags=["kiosk"])
-_ocr_slots = asyncio.Semaphore(2)
+# Each scan keeps one CPU core busy for about half a second. Leave one core for everything else.
+_ocr_slots = asyncio.Semaphore(max(2, min(8, (os.cpu_count() or 2) - 1)))
 
 
 # ---------------------------------------------------------------------------------- pairing
@@ -51,7 +57,7 @@ _ocr_slots = asyncio.Semaphore(2)
 async def pair_init(body: PairInitRequest, request: Request, db: AsyncSession = Depends(get_db)):
     """Unauthenticated: a fresh kiosk asks for an 8-character code to show on screen."""
     s = get_settings()
-    enforce(request, "pair-init", 10)
+    enforce_each(request, "pair-init", 10, body.device_uid)
     device = (await db.execute(select(KioskDevice).where(KioskDevice.device_uid == body.device_uid))).scalar_one_or_none()
     if device is None:
         device = KioskDevice(device_uid=body.device_uid, pairing_status=PairingStatus.unpaired)
@@ -78,11 +84,12 @@ async def pair_init(body: PairInitRequest, request: Request, db: AsyncSession = 
     # The kiosk must present this secret while polling, so knowing a device_uid is not enough to steal a token.
     device.pairing_secret_hash = hash_device_token(pairing_secret)
     device.firmware_version = body.firmware_version
+    device.serial_number = body.serial_number or device.serial_number
     device.ip_address = client_ip(request)
     await db.flush()
     await audit(db, "PAIR_INIT", request=request, actor_device_id=device.id, target=f"device:{device.device_uid}")
     await db.commit()
-    url = f"{s.frontend_base_url.rstrip('/')}/pair?code={code}&uid={device.device_uid}"
+    url = s.portal_url(f"pair?code={code}&uid={device.device_uid}")
     return PairInitResponse(
         pairing_code=code,
         pairing_secret=pairing_secret,
@@ -99,7 +106,7 @@ async def pair_status(
     x_pairing_secret: str | None = Header(default=None, alias="X-Pairing-Secret"),
     db: AsyncSession = Depends(get_db),
 ):
-    enforce(request, "pair-status", 90)
+    enforce_each(request, "pair-status", 60, device_uid)  # a kiosk asks every 2 seconds
     device = (await db.execute(select(KioskDevice).where(KioskDevice.device_uid == device_uid))).scalar_one_or_none()
     if (
         device is None
@@ -136,10 +143,6 @@ async def pair_status(
 
 
 # -------------------------------------------------------------------------- config / heartbeat
-def emergency_of(school: School) -> str:
-    return "LOCKDOWN" if school.lockdown_active else "FIRE" if school.fire_active else "NONE"
-
-
 async def _config_for(db: AsyncSession, device: KioskDevice) -> KioskConfig:
     school = await db.get(School, device.school_id)
     room = await db.get(Classroom, device.classroom_id)
@@ -156,6 +159,7 @@ async def _config_for(db: AsyncSession, device: KioskDevice) -> KioskConfig:
         emergency=emergency_of(school),
         restricted=kiosks_restricted(school),
         server_time_utc=utcnow(),
+        device_name=device.name,
     )
 
 
@@ -173,13 +177,54 @@ async def heartbeat(
     device: KioskDevice = Depends(get_paired_device),
     db: AsyncSession = Depends(get_db),
 ):
+    """Every 30 seconds: the kiosk reports its health and receives its settings and any waiting command."""
+    await _note_interruptions(db, device, body, as_utc(request.state.previous_seen_at))
     device.firmware_version = body.firmware_version or device.firmware_version
+    device.serial_number = body.serial_number or device.serial_number
     device.ip_address = body.ip_address or client_ip(request)
     device.wifi_rssi = body.wifi_rssi
     device.offline_queue_depth = body.offline_queue_depth
+    device.camera_connected = body.camera_connected
+    device.uptime_seconds = body.uptime_seconds
+    device.reset_reason = body.reset_reason or device.reset_reason
+    device.capabilities = body.capabilities or []
     cfg = await _config_for(db, device)
+    if cmd := await next_command(db, device, await db.get(School, device.school_id)):
+        cfg.command = PendingCommand(id=cmd.id, type=cmd.command)
     await db.commit()
     return cfg
+
+
+async def _note_interruptions(db: AsyncSession, device: KioskDevice, body: HeartbeatRequest, previous) -> None:
+    """Writes restarts and connection losses to the device log, so an unreliable kiosk can be diagnosed later."""
+    if previous is None:
+        return
+    gap = utcnow() - previous
+    details = None
+    if body.uptime_seconds is not None and device.uptime_seconds is not None and body.uptime_seconds < device.uptime_seconds:
+        action, details = "KIOSK_RESTARTED", {"reason": body.reset_reason or "unknown",
+                                              "offline_minutes": int(gap.total_seconds() // 60)}
+    elif gap > timedelta(minutes=5):
+        action, details = "KIOSK_RECONNECTED", {"offline_minutes": int(gap.total_seconds() // 60)}
+    if details is not None:
+        await audit(db, action, actor_device_id=device.id, school_id=device.school_id,
+                    target=f"device:{device.device_uid}", details=details)
+
+
+@router.post("/commands/{command_id}/ack")
+async def confirm_command(
+    command_id: uuid.UUID, body: CommandAck, device: KioskDevice = Depends(get_paired_device), db: AsyncSession = Depends(get_db)
+):
+    """The kiosk reports what happened. Confirming a factory reset ends its access."""
+    school_id = device.school_id
+    cmd = await acknowledge(db, device, command_id, body.succeeded, body.message)
+    if cmd is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Unknown command")
+    await audit(db, "KIOSK_COMMAND_DONE" if body.succeeded else "KIOSK_COMMAND_FAILED", actor_device_id=device.id,
+                school_id=school_id, target=f"device:{device.device_uid}",
+                details={"command": cmd.command.value, "message": cmd.result_message})
+    await db.commit()
+    return {"ok": True}
 
 
 @router.post("/verify-pin")
@@ -204,9 +249,7 @@ async def verify_pin(
 @router.post("/unpair", status_code=204)
 async def self_unpair(request: Request, device: KioskDevice = Depends(get_paired_device), db: AsyncSession = Depends(get_db)):
     """Called by the kiosk after a PIN-protected factory reset."""
-    device.pairing_status = PairingStatus.unpaired
-    device.api_token_hash = None
-    device.classroom_id = None
+    unbind(device)
     await audit(db, "KIOSK_FACTORY_RESET", request=request, actor_device_id=device.id, school_id=device.school_id)
     await db.commit()
 
@@ -219,6 +262,9 @@ async def scan_card(request: Request, device: KioskDevice = Depends(get_paired_d
     school = await db.get(School, device.school_id)
     if kiosks_restricted(school) and emergency_of(school) == "NONE":
         raise HTTPException(status.HTTP_423_LOCKED, "kiosk_unavailable")
+    school_id = device.school_id
+    # Save "last seen" now. Reading a card takes a second or more, and an open write would make every other kiosk wait.
+    await db.commit()
     ctype = request.headers.get("content-type", "")
     declared = int(request.headers.get("content-length") or 0)
     if declared > s.max_upload_bytes:
@@ -241,17 +287,16 @@ async def scan_card(request: Request, device: KioskDevice = Depends(get_paired_d
 
     async with _ocr_slots:
         result = await run_in_threadpool(analyze_card_image, data)
-    await db.commit()  # persist last_seen_at
 
     if not result.detected:
         return ScanResponse(detected=False, card_found=result.card_found, reason=result.reason)
 
     first, last = clean_person_name(result.first_name or ""), clean_person_name(result.last_name or "")
     confidence = result.confidence
-    matched: Student | None = await find_student(db, device.school_id, first, last, result.student_number)
+    matched: Student | None = await find_student(db, school_id, first, last, result.student_number)
     if matched is None:
         cands = [(c.first, c.last) for c in result.candidates] or [(first, last)]
-        fm = await fuzzy_roster_match(db, device.school_id, cands)
+        fm = await fuzzy_roster_match(db, school_id, cands)
         if fm is not None:
             matched = fm.student
             confidence = max(confidence, min(0.99, 0.5 + fm.score / 2))
@@ -265,7 +310,7 @@ async def scan_card(request: Request, device: KioskDevice = Depends(get_paired_d
 
     scan = CardScanSession(
         kiosk_device_id=device.id,
-        school_id=device.school_id,
+        school_id=school_id,
         first_name=first,
         last_name=last,
         student_number=result.student_number,
@@ -344,7 +389,7 @@ async def _submit(db: AsyncSession, device: KioskDevice, body: KioskEventIn) -> 
 async def submit_event(
     body: KioskEventIn, device: KioskDevice = Depends(get_paired_device), db: AsyncSession = Depends(get_db)
 ):
-    """Never blocked by billing status: student safety first."""
+    """Records one sign-in or sign-out. Unpaid schools get 423, except during a lockdown or fire."""
     res = await _submit(db, device, body)
     if not res.accepted:
         code = status.HTTP_423_LOCKED if res.error == "kiosk_unavailable" else 422
