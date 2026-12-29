@@ -15,6 +15,7 @@
 #define DT_MANUAL_ENTRY_HINT_MS 8000
 #define DT_DIAG_LONG_PRESS_MS 5000
 #define DT_IDENTIFY_MS 20000
+#define DT_IDLE_RESET_MS 45000  // nobody touched the screen: back to the home screen
 #define DT_COMMAND_MAX_WAIT_MS 60000  // a remote command waits at most this long for a student to finish
 
 // ---------------------------------------------------------------- display (RGB565 parallel)

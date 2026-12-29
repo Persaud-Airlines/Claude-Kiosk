@@ -207,6 +207,7 @@ void KioskApp::applyPending(void *arg)
     }
     self->leaveState(self->state_);
     self->state_ = next;
+    self->enteredAt_ = lv_tick_get();
     lv_obj_clean(self->content_);
     self->wifiList_ = self->wifiStatus_ = self->wifiNext_ = nullptr;
     // Splash is black; every other screen uses the normal background.
@@ -349,7 +350,12 @@ void KioskApp::refreshTopBar()
     for (lv_obj_t *l : {tbSchool_, tbLockdown_}) {
         lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
         lv_obj_set_width(l, LV_SIZE_CONTENT);
+        if (l == tbLockdown_) lv_obj_set_style_text_font(l, &dt_font_20, 0);
         lv_obj_update_layout(l);
+        if (l == tbLockdown_ && lv_obj_get_width(l) > free_w) {  // an emergency instruction is never cut off
+            lv_obj_set_style_text_font(l, &dt_font_16, 0);
+            lv_obj_update_layout(l);
+        }
         if (lv_obj_get_width(l) > free_w) lv_obj_set_width(l, free_w);
     }
     lv_obj_set_style_bg_color(topbar_, C(ld ? RED : TOPBAR), 0);
@@ -382,6 +388,15 @@ void KioskApp::onTick(lv_timer_t *t)
     if (utc != self->lastUtc_) {
         self->lastUtc_ = utc;
         lv_label_set_text(self->tbUtc_, utc.c_str());
+    }
+    // A student who walks away must not leave their name on the screen for the next one, or the camera sending pictures.
+    uint32_t untouched = std::min(lv_disp_get_inactive_time(nullptr), lv_tick_elaps(self->enteredAt_));
+    if (untouched > DT_IDLE_RESET_MS && !self->submitting_ && !self->asyncQueued_ && self->state_ != KioskState::SETUP_WIZARD) {
+        if (self->modal_ && !self->identifyTimer_) self->closeModal();
+        if (self->state_ == KioskState::SIGNOUT_SELECT || self->state_ == KioskState::CAMERA_SCAN ||
+            self->state_ == KioskState::CONFIRM_IDENTITY || self->state_ == KioskState::MANUAL_ENTRY) {
+            self->go(KioskState::HOME);
+        }
     }
     net_snapshot().uiIdle = !self->modal_ && (self->state_ == KioskState::HOME || self->state_ == KioskState::UNAVAILABLE);
     if (self->state_ == KioskState::CAMERA_SCAN && self->scanStatus_ && !self->cam_->connected()) {
@@ -471,6 +486,11 @@ void KioskApp::handle(UiMsg &m)
         if (destChanged && state_ == KioskState::SIGNOUT_SELECT) go(KioskState::SIGNOUT_SELECT);
         if (!onWizard && state_ != KioskState::BOOT_SPLASH && restrictedNow() && state_ != KioskState::UNAVAILABLE) {
             go(KioskState::HOME);  // redirected to the unavailable screen
+        } else if (emergencyStarted && !submitting_ &&
+                   (state_ == KioskState::SIGNOUT_SELECT ||
+                    (mode_ == ScanMode::SIGN_OUT && (state_ == KioskState::CAMERA_SCAN || state_ == KioskState::CONFIRM_IDENTITY ||
+                                                     state_ == KioskState::MANUAL_ENTRY)))) {
+            go(KioskState::HOME);  // nobody leaves the room now: straight to the sign-in screen
         } else if (modeChanged && (state_ == KioskState::HOME || state_ == KioskState::UNAVAILABLE)) {
             go(KioskState::HOME);  // emergency started or ended: rebuild the home screen
         }
@@ -1259,7 +1279,8 @@ void KioskApp::showDiagnostics()
     snprintf(rssi, sizeof rssi, "%s (%d dBm)", w.ssid().c_str(), w.rssi());
     snprintf(queue, sizeof queue, "%d", n.queueDepth);
     std::string cam = std::string(cam_->name()) + " \xE2\x80\x94 " + (cam_->connected() ? tr(S::Online) : tr(S::Offline));
-    std::string host = SettingsStore::get().hostUrl() + " \xE2\x80\x94 " + (n.health == NetHealth::Online ? tr(S::Online) : tr(S::Offline));
+    std::string host = n.unknownToServer ? std::string(tr(S::NotRegistered))
+                                         : SettingsStore::get().hostUrl() + " \xE2\x80\x94 " + (n.health == NetHealth::Online ? tr(S::Online) : tr(S::Offline));
     std::string room = cfg_.schoolName + " / " + tr(S::Room) + " " + cfg_.roomNumber;
     struct Row { const char *k; std::string v; };
     const Row rows[] = {
@@ -1327,7 +1348,9 @@ void KioskApp::showStartOverConfirm()
 void KioskApp::showPinPad(bool factoryReset)
 {
     pinForReset_ = factoryReset;
-    if (!SettingsStore::get().paired()) {  // nothing to protect yet
+    // Nothing to protect yet, or the server has no record of this kiosk. It could not check any PIN then, and the only
+    // other way to use the kiosk again would be a USB cable.
+    if (!SettingsStore::get().paired() || (!factoryReset && net_snapshot().unknownToServer)) {
         post_ui(new UiMsg{Msg::PinOk});
         return;
     }
@@ -1348,8 +1371,13 @@ void KioskApp::showPinPad(bool factoryReset)
     lv_obj_set_style_text_align(pinTa_, LV_TEXT_ALIGN_CENTER, 0);
     pinMsg_ = label(modal_, "", &dt_font_20, STATUS_BAD);
     lv_obj_align(pinMsg_, LV_ALIGN_TOP_MID, 0, 132);
+    lv_obj_t *cancel = button(modal_, 24, 64, 200, 60, SURFACE_HI, tr(S::Cancel), &dt_font_20);
+    onClick(cancel, [](lv_event_t *) { KioskApp::get().closeModal(); });
     lv_obj_t *kb = lv_keyboard_create(modal_);
-    lv_keyboard_set_mode(kb, LV_KEYBOARD_MODE_NUMBER);
+    static const char *keys[] = {"1", "2", "3", "\n", "4", "5", "6", "\n", "7", "8", "9", "\n", LV_SYMBOL_BACKSPACE, "0", LV_SYMBOL_OK, ""};
+    static const lv_btnmatrix_ctrl_t widths[] = {1, 1, 1, 1, 1, 1, 1, 1, 1, LV_KEYBOARD_CTRL_BTN_FLAGS | 1, 1, LV_KEYBOARD_CTRL_BTN_FLAGS | 1};
+    lv_keyboard_set_map(kb, LV_KEYBOARD_MODE_USER_1, keys, widths);
+    lv_keyboard_set_mode(kb, LV_KEYBOARD_MODE_USER_1);
     lv_obj_set_size(kb, 520, 300);
     lv_obj_align(kb, LV_ALIGN_BOTTOM_MID, 0, -8);
     lv_obj_set_style_text_font(kb, &lv_font_montserrat_28, LV_PART_ITEMS);

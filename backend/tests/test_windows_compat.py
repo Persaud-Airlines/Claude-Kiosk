@@ -1,6 +1,9 @@
 """Platform-independent checks for the Windows / cross-platform changes."""
 from __future__ import annotations
 
+import os
+import re
+import subprocess
 from pathlib import Path
 
 from app.core.config import BACKEND_DIR, Settings
@@ -25,13 +28,48 @@ def test_posix_tz_from_bundled_tzdata_package():
     assert posix_tz_for("Asia/Kolkata") == "IST-5:30"
 
 
-def test_restrict_to_owner_does_not_fail(tmp_path):
-    from app.core.fsutil import restrict_to_owner
+def test_restrict_to_owner(tmp_path, monkeypatch):
+    from app.core import fsutil
 
-    f = tmp_path / "secret.txt"
+    warnings, restrict_to_owner = [], fsutil.restrict_to_owner
+    monkeypatch.setattr(fsutil.log, "warning", lambda msg, *args: warnings.append(msg % args))
+    folder, f = tmp_path / "secrets", tmp_path / "secrets" / "secret.txt"
+    folder.mkdir()
     f.write_text("x", encoding="utf-8")
-    restrict_to_owner(f)  # chmod on POSIX, icacls on Windows
-    assert f.exists()
+    restrict_to_owner(folder)
+    restrict_to_owner(f)
+    assert not warnings
+    (folder / "new.txt").write_text("the owner can still use the folder", encoding="utf-8")
+    assert f.read_text(encoding="utf-8") == "x"
+    if os.name == "nt":
+        listing = subprocess.run(["icacls", str(folder), "/t"], capture_output=True, text=True, check=True).stdout
+        assert not re.search(r"Everyone|Authenticated Users|BUILTIN\\Users", listing), listing
+    else:
+        assert (folder.stat().st_mode & 0o777, f.stat().st_mode & 0o777) == (0o700, 0o600)
+
+
+def test_windows_permissions_never_depend_on_account_names(tmp_path, monkeypatch):
+    """As SYSTEM, USERNAME is "PCNAME$", which icacls rejects: the password file stayed readable for every user."""
+    from app.core import fsutil
+
+    class FakeWindows:  # only this module's view of the system, so that pathlib and pytest are not affected
+        name, chmod = "nt", staticmethod(lambda *_a: None)
+
+    calls = []
+
+    def fake(cmd, **_kw):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout='"nt authority\\system","S-1-5-18"\n', stderr="")
+
+    monkeypatch.setattr(fsutil, "os", FakeWindows)
+    monkeypatch.setattr(fsutil.subprocess, "run", fake)
+    monkeypatch.setenv("USERNAME", "SCHOOLPC$")
+    fsutil.restrict_to_owner(tmp_path)
+    icacls = [c for c in calls if c[0] == "icacls"]
+    assert not any("SCHOOLPC$" in a for c in icacls for a in c)
+    assert "/grant" in icacls[0], "access is granted before anything is taken away"
+    assert not any("/inheritance:r" in c for c in icacls), "that would lock out the person who installed the program"
+    assert "*S-1-5-32-545" in icacls[-1]
 
 
 def test_backup_script_sqlite_roundtrip(tmp_path, monkeypatch):

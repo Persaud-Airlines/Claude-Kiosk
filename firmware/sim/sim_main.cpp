@@ -477,6 +477,84 @@ int main(int argc, char **argv)
     shot("21_lockdown_closes_identify");
     check(dt::net_snapshot().uiIdle, "a lockdown closes whatever covers the sign-in screen");
     post_cfg(false);
+
+    // Re-pairing is protected by the school's PIN, unless the server has no record of this kiosk.
+    auto diagnostics = [] {
+        g_tx = 700, g_ty = 28, g_pressed = true;
+        run(5300);
+        g_pressed = false;
+        run(200);
+    };
+    diagnostics();
+    tap(212, 400);                // RE-PAIR
+    run(300);
+    shot("23_pin");
+    check(dt::KioskApp::get().state() == dt::KioskState::HOME, "re-pairing asks for the PIN first");
+    tap(124, 94);                 // CANCEL
+    run(300);
+    check(dt::net_snapshot().uiIdle, "the PIN screen can be left with Cancel");
+    dt::net_snapshot().unknownToServer = true;
+    diagnostics();
+    shot("24_not_registered");
+    tap(212, 400);
+    run(500);
+    shot("25_repair_without_pin");
+    check(dt::KioskApp::get().state() == dt::KioskState::SETUP_WIZARD, "a kiosk the server does not know can be paired again");
+    dt::net_snapshot().unknownToServer = false;
+
+    // Nobody finishes what they started: the kiosk goes back to its home screen by itself.
+    using dt::KioskState;
+    auto state = [] { return dt::KioskApp::get().state(); };
+    auto *again = new UiMsg();
+    again->type = Msg::PairDone;
+    again->cfg = dt::demoConfig(false);
+    dt::post_ui(again);
+    run(400);
+    auto detect = [](const char *first) {
+        auto *m = new UiMsg();
+        m->type = Msg::ScanDetected;
+        m->a = first;
+        m->b = "Taylor";
+        m->f = 0.95f;
+        dt::post_ui(m);
+        run(400);
+    };
+    tap(596, 268);                // SIGN IN
+    run(400);
+    run(DT_IDLE_RESET_MS - 5000);
+    check(state() == KioskState::CAMERA_SCAN, "a student may take a while to find the card");
+    detect("Jordan");
+    run(20000);
+    check(state() == KioskState::CONFIRM_IDENTITY, "a name that appears late still stays long enough to confirm");
+    run(DT_IDLE_RESET_MS);
+    check(state() == KioskState::HOME, "a name nobody confirmed does not stay for the next student");
+    diagnostics();
+    check(!dt::net_snapshot().uiIdle, "the hidden menu covers the home screen");
+    run(DT_IDLE_RESET_MS + 1000);
+    check(dt::net_snapshot().uiIdle, "a forgotten menu closes by itself");
+
+    // A lockdown starts while a student is signing out: nobody leaves the room now.
+    tap(204, 268);                // SIGN OUT
+    tap(138, 56 + 84 + 75);       // Washroom
+    run(400);
+    detect("Jordan");
+    check(state() == KioskState::CONFIRM_IDENTITY, "a student is about to sign out");
+    post_cfg(true);
+    check(state() == KioskState::HOME, "a lockdown stops a sign-out that is under way");
+    shot("26_lockdown_stops_sign_out");
+    for (const char *lang : {"fr", "es", "en"}) {
+        dt::setLangCode(lang);
+        post_cfg(true);
+        shot((std::string("27_lockdown_") + lang).c_str());
+    }
+    tap(400, 268);                // SIGN IN
+    run(400);
+    detect("Jordan");
+    post_cfg(true);
+    check(state() == KioskState::CONFIRM_IDENTITY, "a sign-in during a lockdown is not interrupted");
+    run(DT_IDLE_RESET_MS + 1000);
+
+    post_cfg(false);
     post(Msg::Restarting);
     shot("22_restarting");
     return failures;

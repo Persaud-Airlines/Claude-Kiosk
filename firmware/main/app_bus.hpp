@@ -54,6 +54,7 @@ struct NetSnapshot {
     volatile int queueDepth = 0;
     volatile int rssi = -127;  // Wi-Fi signal (dBm) for the top-bar indicator
     volatile bool cameraConnected = false;
+    volatile bool unknownToServer = false;  // the server has no record of this kiosk: it can be paired again without the PIN
     volatile bool uiIdle = false;  // home screen, nobody using the kiosk: a good moment for a remote command
 };
 NetSnapshot &net_snapshot();

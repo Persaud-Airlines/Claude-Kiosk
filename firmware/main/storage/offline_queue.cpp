@@ -96,6 +96,15 @@ void OfflineQueue::remove(uint32_t index)
     xSemaphoreGive(lock_);
 }
 
+void OfflineQueue::clear()
+{
+    xSemaphoreTake(lock_, portMAX_DELAY);
+    nvs_erase_all(handle_);
+    head_ = tail_ = 0;
+    saveIndices();
+    xSemaphoreGive(lock_);
+}
+
 size_t OfflineQueue::size()
 {
     xSemaphoreTake(lock_, portMAX_DELAY);

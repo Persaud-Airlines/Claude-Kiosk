@@ -25,6 +25,7 @@ from ..models import (
     KioskDevice,
     OrganizationBoard,
     PairingStatus,
+    RevokedDeviceToken,
     Role,
     School,
     SecurityAuditLog,
@@ -55,8 +56,16 @@ def is_online(device: KioskDevice) -> bool:
     return utcnow() - as_utc(device.last_seen_at) < timedelta(seconds=get_settings().kiosk_online_window_seconds)
 
 
-def unbind(device: KioskDevice) -> None:
+async def remember_revoked(db: AsyncSession, *conds) -> None:
+    """Notes the current access of the matching kiosks as ended. Call before deleting or unbinding them."""
+    hashes = (await db.execute(select(KioskDevice.api_token_hash).where(KioskDevice.api_token_hash.is_not(None), *conds))).scalars().all()
+    for h in hashes:
+        await db.merge(RevokedDeviceToken(token_hash=h, revoked_at=utcnow()))
+
+
+async def unbind(db: AsyncSession, device: KioskDevice) -> None:
     """Ends the kiosk's access and frees its room. The unit erases itself the next time it contacts the server."""
+    await remember_revoked(db, KioskDevice.id == device.id)
     device.pairing_status = PairingStatus.unpaired
     device.api_token_hash = None
     device.pending_token_encrypted = None
@@ -165,7 +174,7 @@ async def queue_command(
     )
     if command == CommandType.FACTORY_RESET and not supported:
         # Older software cannot confirm commands, but it does erase itself when its access is withdrawn.
-        unbind(device)
+        await unbind(db, device)
         cmd.status, cmd.completed_at = CommandStatus.SUCCEEDED, now
         cmd.result_message = "Access withdrawn. The kiosk erases itself the next time it connects"
     db.add(cmd)
@@ -197,7 +206,7 @@ async def acknowledge(
     cmd.completed_at = utcnow()
     cmd.result_message = (message or "").strip()[:200] or None
     if succeeded and cmd.command == CommandType.FACTORY_RESET:
-        unbind(device)
+        await unbind(db, device)
     return cmd
 
 

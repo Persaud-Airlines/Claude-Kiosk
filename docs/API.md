@@ -16,7 +16,7 @@ Interactive documentation: `http://<host>:8000/api/docs` (switched off when `ENV
 | POST | `/kiosk/events`, `/kiosk/events/batch` | One sign-in or sign-out; offline replay (idempotent on `client_event_id`) |
 | POST | `/kiosk/verify-pin`, `/kiosk/unpair` | PIN for the kiosk's own menu; reset on site |
 
-A `401` with the detail `device_revoked` tells a kiosk to erase itself. `423 kiosk_unavailable`: the school has not paid and there is no emergency.
+A `401` with the detail `device_revoked` tells a kiosk to erase itself; it is sent only for access that was ended on purpose. `device_unknown` means that the server has no record of the kiosk: it keeps everything and may be paired again without the PIN. Any other `401` means "try again later". `423 kiosk_unavailable`: the school has not paid and there is no emergency.
 
 ## Organizations, locations, kiosks, payments
 | Method | Path | Access |

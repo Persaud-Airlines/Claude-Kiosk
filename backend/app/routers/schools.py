@@ -262,7 +262,7 @@ async def delete_classroom(
     )).rowcount
     kiosks = (await db.execute(select(KioskDevice).where(KioskDevice.classroom_id == classroom_id))).scalars().all()
     for k in kiosks:
-        unbind(k)
+        await unbind(db, k)
     await audit(
         db, "DELETE_CLASSROOM", request=request, actor_user_id=user.id, school_id=room.school_id,
         target=f"classroom:{room.id}",

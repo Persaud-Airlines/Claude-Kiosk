@@ -59,8 +59,8 @@ void apply_config(const KioskConfig &cfg)
     post_ui(m);
 }
 
-// Access revoked on the portal (or the device is no longer known): wipe everything and restart, so the
-// kiosk comes back as a brand-new device that must be set up and paired again.
+// Access ended on the portal: wipe everything and restart, so the kiosk comes back as a brand-new device that must be set
+// up and paired again. A kiosk the server merely does not know (HttpResult::unknown) is never wiped.
 void handle_revoked()
 {
     ESP_LOGW(TAG, "access ended by the server: factory reset");
@@ -152,10 +152,15 @@ bool flush_queue(HostClient &host)
     if (items.empty()) return true;
     cJSON *root = cJSON_CreateObject();
     cJSON *arr = cJSON_AddArrayToObject(root, "events");
+    std::vector<uint32_t> sent;  // queue slot of each event in the request, in the same order as the answers
     for (auto &it : items) {
         cJSON *e = cJSON_Parse(it.second.c_str());
-        if (e) cJSON_AddItemToArray(arr, e);
-        else OfflineQueue::get().remove(it.first);  // corrupt entry
+        if (e) {
+            cJSON_AddItemToArray(arr, e);
+            sent.push_back(it.first);
+        } else {
+            OfflineQueue::get().remove(it.first);  // corrupt entry
+        }
     }
     char *s = cJSON_PrintUnformatted(root);
     std::string body(s);
@@ -176,7 +181,7 @@ bool flush_queue(HostClient &host)
     cJSON *it;
     cJSON_ArrayForEach(it, res)
     {
-        if (idx >= (int)items.size()) break;
+        if (idx >= (int)sent.size()) break;
         bool accepted = cJSON_IsTrue(cJSON_GetObjectItem(it, "accepted"));
         cJSON *err = cJSON_GetObjectItem(it, "error");
         const char *reason = cJSON_IsString(err) ? err->valuestring : "";
@@ -186,12 +191,22 @@ bool flush_queue(HostClient &host)
             continue;
         }
         if (!accepted) ESP_LOGW(TAG, "queued event rejected by server (%s); dropping", reason);
-        OfflineQueue::get().remove(items[idx].first);  // accepted, duplicate or permanently rejected
+        OfflineQueue::get().remove(sent[idx]);  // accepted, duplicate or permanently rejected
         ++idx;
     }
     cJSON_Delete(res);
     ESP_LOGI(TAG, "flushed %d offline event(s)", idx);
     return true;
+}
+
+/** Sends everything that is waiting, as long as the server takes it. Returns how many sign-ins are left. */
+size_t flush_all(HostClient &host)
+{
+    for (size_t left = OfflineQueue::get().size(); left > 0;) {
+        if (!flush_queue(host) || OfflineQueue::get().size() >= left) break;
+        left = OfflineQueue::get().size();
+    }
+    return OfflineQueue::get().size();
 }
 
 // ---------------------------------------------------------------------- remote commands
@@ -218,12 +233,7 @@ void run_command(HostClient &host, const PendingCommand &cmd)
         vTaskDelay(pdMS_TO_TICKS(2000));
         platform_restart();  // confirmed after the restart, when the kiosk is really back
     } else if (cmd.type == "FACTORY_RESET") {
-        // Last chance for sign-ins that were made while offline.
-        for (size_t left = OfflineQueue::get().size(); left > 0;) {
-            if (!flush_queue(host) || OfflineQueue::get().size() >= left) break;
-            left = OfflineQueue::get().size();
-        }
-        size_t lost = OfflineQueue::get().size();
+        size_t lost = flush_all(host);  // last chance for sign-ins that were made while offline
         char note[64];
         if (lost) snprintf(note, sizeof note, "Erased, %u unsent sign-ins lost", (unsigned)lost);
         else snprintf(note, sizeof note, "Erased");
@@ -324,14 +334,22 @@ void net_task(void *)
                     break;
                 }
                 int st = host.verifyPin(job->a);
-                post_ui(msg(st == 200 ? Msg::PinOk : st == 0 ? Msg::PinOffline : Msg::PinBad));
+                bool refused = st == 403 || st == 429;  // anything else means that the server could not check the PIN
+                post_ui(msg(st == 200 ? Msg::PinOk : refused ? Msg::PinBad : Msg::PinOffline));
                 break;
             }
             case Job::RePair:
+                // Waiting sign-ins belong to the school this kiosk is leaving. Send them now; whatever is left is erased,
+                // because the next school must never receive another school's student names.
+                flush_all(host);
                 host.unpair();  // best effort; server also tolerates a brand-new pair/init
                 SettingsStore::get().clearPairing();
+                OfflineQueue::get().clear();
+                net_snapshot().unknownToServer = false;
+                publish_health();
                 break;
             case Job::FactoryReset:
+                flush_all(host);
                 host.unpair();
                 SettingsStore::get().factoryReset();
                 vTaskDelay(pdMS_TO_TICKS(300));
@@ -380,6 +398,7 @@ void net_task(void *)
             Heartbeat hb = host.heartbeat(cfg, WifiManager::get().rssi(), WifiManager::get().ip(), OfflineQueue::get().size(),
                                           s_cam->connected());
             hostUp = hb.status == 200;
+            if (hb.status > 0) net_snapshot().unknownToServer = hb.unknown;
             if (hostUp) {
                 apply_config(cfg);
                 if (hb.command.id != command.id) {

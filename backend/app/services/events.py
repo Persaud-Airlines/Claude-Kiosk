@@ -22,7 +22,7 @@ from ..models import (
     StudentFlag,
 )
 from .flagging import evaluate_sign_out, publish_flags
-from .locator import previous_event
+from .locator import emergency_started_at, previous_event
 from .realtime import hub
 from .students import clean_person_name, resolve_or_create_student
 from .timeutil import format_local
@@ -166,7 +166,7 @@ async def record_event(
         occurred_at_utc=occurred_at,
         was_offline_queued=offline,
         is_lockdown_cross_room=cross,
-        during_lockdown=school.lockdown_active or school.fire_active,  # any emergency
+        during_lockdown=bool((started := emergency_started_at(school)) and occurred_at >= started),  # any emergency
         notes="; ".join(note_parts)[:500] or None,
     )
     db.add(event)

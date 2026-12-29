@@ -223,7 +223,44 @@ def test_only_an_explicit_revocation_tells_a_kiosk_to_erase_itself(client, schoo
     assert client.get("/api/v1/kiosk/config").json()["detail"] != "device_revoked"
     r = client.get("/api/v1/kiosk/config", headers={**k, "X-Device-UID": "SOMEONE-ELSE"})
     assert r.status_code == 401 and r.json()["detail"] != "device_revoked"
-    assert client.get("/api/v1/kiosk/config", headers={**k, "X-Device-Token": "dtk_unknown"}).json()["detail"] == "device_revoked"
+    # A server that has lost its data does not know any kiosk. It must not wipe them all.
+    r = client.get("/api/v1/kiosk/config", headers={**k, "X-Device-Token": "dtk_unknown"})
+    assert r.status_code == 401 and r.json()["detail"] == "device_unknown"
+
+
+def test_kiosks_survive_a_lost_or_restored_database(client, school):
+    """The kiosk's record is gone, but nobody removed it: it waits, and works again when the record is back."""
+    k = school["k205"]
+
+    async def _set_token(db, value):
+        d = (await db.execute(select(KioskDevice).where(KioskDevice.device_uid == k["_uid"]))).scalar_one()
+        old, d.api_token_hash = d.api_token_hash, value
+        await db.commit()
+        return old
+    saved = run_db(client, lambda db: _set_token(db, None))
+    assert client.get("/api/v1/kiosk/config", headers=kh(k)).json()["detail"] == "device_unknown"
+    run_db(client, lambda db: _set_token(db, saved))
+    assert beat(client, k).status_code == 200
+
+
+def test_every_way_of_ending_access_tells_the_kiosk(client, school, super_headers):
+    from .conftest import PRINCIPAL_PW, SUPER
+
+    p, said = school["principal"], {}
+    detail = lambda kiosk: client.get("/api/v1/kiosk/config", headers=kh(kiosk)).json().get("detail")  # noqa: E731
+    a = pair_kiosk(client, p, school["rooms"]["112"], f"WAYS{school['n']:04d}A")
+    client.post(f"/api/v1/kiosks/{a['_id']}/revoke", headers=p)
+    said["revoked"] = detail(a)
+    client.delete(f"/api/v1/kiosks/{school['k112']['_id']}", headers=p)
+    said["removed"] = detail(school["k112"])
+    client.request("DELETE", f"/api/v1/schools/classrooms/{school['rooms']['205']}", headers=p,
+                   json={"confirm_room_number": "205", "password": PRINCIPAL_PW})
+    said["room deleted"] = detail(school["k205"])
+    b = pair_kiosk(client, p, school["rooms"]["112"], f"WAYS{school['n']:04d}B")
+    client.request("DELETE", f"/api/v1/locations/{school['id']}", headers=super_headers,
+                   json={"confirm_school_name": school["name"], "password": SUPER[1]})
+    said["school deleted"] = detail(b)
+    assert set(said.values()) == {"device_revoked"}, said
 
 
 def test_command_statuses_are_stored_as_text(client, school):

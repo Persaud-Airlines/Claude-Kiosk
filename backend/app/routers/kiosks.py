@@ -30,7 +30,7 @@ from ..models import (
 )
 from ..schemas import AuditOut, CommandOut, CommandRequest, KioskDeviceOut, KioskUpdate, PairClaimRequest
 from ..services.audit_view import audit_out, keep_actor_name
-from ..services.fleet import adopt_earlier_records, cancel_command, command_out, device_views, expire_stale, is_online, queue_command, unbind
+from ..services.fleet import adopt_earlier_records, cancel_command, command_out, device_views, expire_stale, is_online, queue_command, remember_revoked, unbind
 
 router = APIRouter(prefix="/api/v1/kiosks", tags=["kiosks"])
 
@@ -242,7 +242,7 @@ async def revoke_kiosk(
 ):
     """Withdraws access at once (for a lost unit) but keeps the record. The kiosk erases itself when it next connects."""
     device, school = await _device(db, user, device_id)
-    unbind(device)
+    await unbind(db, device)
     device.pairing_status = PairingStatus.revoked
     await audit(db, "REVOKE_KIOSK", request=request, actor_user_id=user.id, school_id=school.id,
                 target=f"device:{device.device_uid}", details={"kiosk": _label(device)})
@@ -260,6 +260,7 @@ async def delete_kiosk(
                 target=f"device:{device.device_uid}",
                 details={"kiosk": _label(device), "serial_number": device.serial_number,
                          "unsent_sign_ins": device.offline_queue_depth})
+    await remember_revoked(db, KioskDevice.id == device.id)
     await keep_actor_name(db, f"Kiosk {_label(device)}", device_id=device.id)
     await db.delete(device)
     await db.commit()

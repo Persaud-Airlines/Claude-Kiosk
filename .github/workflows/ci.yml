@@ -172,6 +172,18 @@ jobs:
           if ((Get-ChildItem backend\backups\*.db.gz).Count -le $before) { throw "the nightly backup task did not write a backup" }
           powershell -ExecutionPolicy Bypass -File deploy\windows\restart.ps1
           if ($LASTEXITCODE -ne 0) { throw "restart failed" }
+      - name: Secrets are closed to other users but stay open to the person who installed it
+        run: |
+          $ErrorActionPreference = "Stop"
+          # The server and the backup run as SYSTEM. What they create must not be readable by every user of the PC, and must
+          # not lock out the person who has to open the first password file.
+          foreach ($path in "backend\.env", "backend\data\INITIAL_ADMIN_PASSWORD.txt", "backend\backups") {
+            $acl = (icacls $path) -join "`n"
+            if ($acl -match "Everyone|Authenticated Users|BUILTIN\\Users") { throw "$path can be read by other users: $acl" }
+            if ($acl -notmatch [regex]::Escape($env:USERNAME)) { throw "the installing user cannot open ${path}: $acl" }
+          }
+          $denied = Get-ChildItem backend\logs | Select-String "Could not restrict"
+          if ($denied) { throw "permissions were not set: $denied" }
       - name: Uninstall keeps the data
         run: |
           powershell -ExecutionPolicy Bypass -File deploy\windows\uninstall.ps1

@@ -285,6 +285,19 @@ class KioskDevice(Base):
     school: Mapped[School | None] = relationship()
 
 
+class RevokedDeviceToken(Base):
+    """Access that was deliberately ended. Only these kiosks are told to erase themselves.
+
+    A kiosk the server simply does not know (a new server PC, a restored backup) must keep its settings: otherwise a
+    disaster on the server would wipe every kiosk in every school. Holds no personal data and is kept for good, because a
+    removed kiosk may be switched on again years later.
+    """
+
+    __tablename__ = "revoked_device_tokens"
+    token_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    revoked_at: Mapped[datetime] = mapped_column(TZDateTime, default=utcnow)
+
+
 class KioskCommand(Base):
     """A remote command for one kiosk. Handed over in the heartbeat response and confirmed by the kiosk."""
 

@@ -29,6 +29,7 @@ from ..models import (
     User,
 )
 from . import stripe_gateway
+from .fleet import remember_revoked
 
 
 def confirm_deletion(user: User, typed: str, expected: str, password: str, what: str) -> None:
@@ -59,6 +60,7 @@ async def cancel_subscriptions(schools: Sequence[School]) -> None:
 async def erase_school(db: AsyncSession, school: School) -> dict[str, int]:
     """Deletes a location with its rooms, students, history, staff and kiosks. Returns how much was removed."""
     sid: uuid.UUID = school.id
+    await remember_revoked(db, KioskDevice.school_id == sid)
     counts: dict[str, int] = {}
     for label, model in (
         ("events", HallPassEvent), ("flags", StudentFlag), ("scans", CardScanSession), ("exemptions", StudentFlagExemption),

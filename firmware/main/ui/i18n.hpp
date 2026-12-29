@@ -20,7 +20,7 @@ enum class S {
     SignedOutOk, SignedInOk, At, SavedOffline, ErrorTryAgain,
     Lockdown,
     DiagTitle, DiagIp, DiagRssi, DiagFw, DiagQueue, DiagHost, DiagUid, DiagCamera, Online, Offline,
-    RePair, FactoryReset, EnterPin, PinWrong, PinOffline, DeviceRevoked,
+    RePair, NotRegistered, FactoryReset, EnterPin, PinWrong, PinOffline, DeviceRevoked,
     StartOver, StartOverTitle, StartOverBody,
     Unavailable, FireBanner,
     DiagSerial, DiagName, IdentifyTitle, Restarting,

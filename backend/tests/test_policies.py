@@ -23,8 +23,9 @@ def run_db(client, fn):
 
 
 def manual_event(client, kiosk, event_type, first="Pat", last="Pupil", dest="Library"):
+    """A typed name on a kiosk that is online, sent the way the firmware sends it."""
     body = {"event_type": event_type, "destination": dest if event_type == "SIGN_OUT" else None,
-            "first_name": first, "last_name": last, "entry_method": "MANUAL", "was_offline_queued": True,
+            "first_name": first, "last_name": last, "entry_method": "MANUAL", "was_offline_queued": False,
             "client_timestamp_utc": datetime.now(timezone.utc).isoformat(), "client_event_id": uuid.uuid4().hex}
     return client.post("/api/v1/kiosk/events", headers=kh(kiosk), json=body)
 

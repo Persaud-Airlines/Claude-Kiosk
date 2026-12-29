@@ -249,7 +249,7 @@ async def verify_pin(
 @router.post("/unpair", status_code=204)
 async def self_unpair(request: Request, device: KioskDevice = Depends(get_paired_device), db: AsyncSession = Depends(get_db)):
     """Called by the kiosk after a PIN-protected factory reset."""
-    unbind(device)
+    await unbind(db, device)
     await audit(db, "KIOSK_FACTORY_RESET", request=request, actor_device_id=device.id, school_id=device.school_id)
     await db.commit()
 
@@ -340,8 +340,9 @@ async def _submit(db: AsyncSession, device: KioskDevice, body: KioskEventIn) -> 
     emergency = emergency_of(school) != "NONE"
     if kiosks_restricted(school) and not emergency:
         return KioskEventResult(accepted=False, error="kiosk_unavailable")
-    if emergency and body.event_type != EventType.SIGN_IN:
-        # During a lockdown or fire, kiosks only record people coming in (roll call), never sign-outs.
+    if emergency and body.event_type != EventType.SIGN_IN and not body.was_offline_queued:
+        # During a lockdown or fire nobody signs out. A sign-out from a kiosk's offline queue has already happened, though:
+        # staff must see that this student is not in the room.
         return KioskEventResult(accepted=False, error="emergency_sign_in_only")
     if body.room_id and body.room_id != device.classroom_id:
         # A kiosk that was re-assigned while offline: record against its *current* room assignment is wrong,

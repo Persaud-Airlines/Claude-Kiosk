@@ -100,7 +100,7 @@ Without Stripe you can still record payments yourself, so schools keep working.
 | Logs | `backend\logs\` |
 | Backups | Nightly at 02:15 to `backend\backups\` (30 days kept). Run one now: `Start-ScheduledTask "DE-TECH-TIVE Backup"` |
 | **Second backup** | A backup on the same disk does not survive the disk. Set `BACKUP_COPY_DIR=E:\EduSafe` in `backend\.env` (an encrypted USB drive). Also keep a copy of `backend\.env` in a password manager: without its key, medical notes in a backup cannot be read |
-| Restore | Stop the server task, unpack the `.db.gz` (7-Zip) and copy it over `backend\data\detechtive.db`, delete `detechtive.db-wal` and `detechtive.db-shm` next to it, then run `restart.ps1` |
+| Restore | Stop the server task, unpack the `.db.gz` (7-Zip) and copy it over `backend\data\detechtive.db`, delete `detechtive.db-wal` and `detechtive.db-shm` next to it, then run `restart.ps1`. Kiosks that the restored database does not know keep their settings and wait; pair those again (hold the clock for 5 seconds, then **Re-pair**; no PIN is asked in this case) |
 | Restart the server (after changing `.env`) | `powershell -ExecutionPolicy Bypass -File deploy\windows\restart.ps1` as Administrator |
 | Update to a new version | `git pull`, then `powershell -ExecutionPolicy Bypass -File deploy\windows\install.ps1`. Kiosks are without a server for well under a minute and keep sign-ins until it is back |
 | Lost operator password | `cd backend; .\.venv\Scripts\python scripts\operator_access.py` |

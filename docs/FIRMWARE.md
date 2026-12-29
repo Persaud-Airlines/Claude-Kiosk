@@ -70,7 +70,9 @@ Set the default server address before you flash a fleet: `CONFIG_DT_DEFAULT_HOST
 * **Scanning:** the live preview decodes MJPEG to RGB565 at 1/2 scale. Separately, up to 3 frames/s are uploaded as raw `image/jpeg` to `/api/v1/kiosk/scan-card`. The first confident read freezes the screen on **Confirm**.
 * **Offline queue:** if `/events` fails (no Wi-Fi, timeout or 5xx), the exact event JSON is saved in NVS with its original timestamp, `client_event_id` and `was_offline_queued=true`. Success shows "Saved on this kiosk". Every 10 s while online, up to 20 events are replayed via `/events/batch`. The server orders them chronologically and de-duplicates them. The queue holds 300 events; if it fills, the oldest event is dropped.
 * **Wi-Fi symbol:** green = online, amber = server unreachable or sign-ins waiting, red = no Wi-Fi. The bars show signal strength.
-* **Diagnostics:** press and hold the clocks for 5 s. **Re-Pair** keeps Wi-Fi. **Factory Reset** erases everything, including the device identity. Both need the school's kiosk PIN, verified by the server and rate-limited.
+* **Diagnostics:** press and hold the clocks for 5 s. **Re-Pair** keeps Wi-Fi and the device identity. **Factory Reset** erases everything. Both first send sign-ins that are still waiting, and need the school's kiosk PIN, verified by the server and rate-limited. Only a kiosk that the server has no record of ("Not registered") can be re-paired without it.
+* **Nobody there:** 45 s after the last touch, an unfinished sign-in, a name nobody confirmed or a forgotten menu closes and the home screen returns (`DT_IDLE_RESET_MS`).
+* **Emergency starts:** a sign-out that is under way is stopped at once. A sign-in continues.
 
 ## Code map (`firmware/main`)
 ```

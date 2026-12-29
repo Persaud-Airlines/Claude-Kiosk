@@ -191,6 +191,7 @@ Heartbeat HostClient::heartbeat(KioskConfig &cfg, int rssi, const std::string &i
     Heartbeat hb;
     hb.status = r.status;
     hb.revoked = r.revoked();
+    hb.unknown = r.unknown();
     if (r.ok()) {
         KioskConfig fresh = cfg;
         if (parseConfig(r.body.c_str(), fresh)) cfg = fresh;

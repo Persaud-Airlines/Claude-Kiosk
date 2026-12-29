@@ -29,6 +29,7 @@ enum class ScanMode { SIGN_OUT, SIGN_IN };
 class KioskApp {
 public:
     static KioskApp &get();
+    KioskState state() const { return state_; }
     /** Must be called with the LVGL lock held. */
     void start(ICameraProvider *cam);
 
@@ -82,6 +83,7 @@ private:
     KioskState pendingState_ = KioskState::BOOT_SPLASH;
     WizardStep pendingWiz_ = WizardStep::WELCOME;
     bool asyncQueued_ = false;
+    uint32_t enteredAt_ = 0;  // LVGL tick when the current screen appeared
     void leaveState(KioskState old);
 
     // ---- timers / messages

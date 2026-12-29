@@ -381,3 +381,16 @@ def test_without_stripe_keys_nothing_breaks(client, school, org_admin, super_hea
     assert client.post("/api/v1/payments/sync", headers=super_headers).status_code == 503
     result = client.portal.call(lambda: sync_from_stripe(get_sessionmaker()))
     assert result.invoices == 0
+
+
+def test_days_left_are_counted_the_way_people_do():
+    from datetime import datetime, timedelta, timezone
+
+    from app.models import School, SubscriptionStatus
+    from app.services.billing_policy import coverage
+
+    end = datetime(2027, 1, 10, 12, tzinfo=timezone.utc)
+    s = School(name="x", subscription_status=SubscriptionStatus.canceled, subscription_lapsed_at=end, created_at=end)
+    after = lambda **kw: coverage(s, end + timedelta(**kw))  # noqa: E731
+    assert [after(seconds=0).days_left, after(microseconds=1).days_left, after(days=1).days_left, after(days=6, hours=23).days_left] == [7, 7, 6, 1]
+    assert (after(days=7).state, after(days=7).days_left) == ("RESTRICTED", 0)

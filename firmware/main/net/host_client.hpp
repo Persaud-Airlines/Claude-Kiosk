@@ -17,6 +17,8 @@ struct HttpResult {
     /** The server explicitly ended this kiosk's access. Any other 401 (a login wall in front of the server, a proxy) must
      *  never be taken for it, because a revoked kiosk erases itself. */
     bool revoked() const { return status == 401 && body.find("device_revoked") != std::string::npos; }
+    /** The server has no record of this kiosk, for example after its data was lost. The kiosk keeps everything. */
+    bool unknown() const { return status == 401 && body.find("device_unknown") != std::string::npos; }
 };
 
 struct PendingCommand {
@@ -26,6 +28,7 @@ struct PendingCommand {
 struct Heartbeat {
     int status = 0;
     bool revoked = false;
+    bool unknown = false;
     PendingCommand command;  // id is empty when nothing is waiting
 };
 

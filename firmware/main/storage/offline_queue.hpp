@@ -20,6 +20,7 @@ public:
     std::vector<std::pair<uint32_t, std::string>> peek(size_t max);
     void remove(uint32_t index);
     size_t size();
+    void clear();
 
 private:
     OfflineQueue();

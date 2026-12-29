@@ -51,7 +51,7 @@ Commands reach a kiosk within 30 seconds and are blocked during a lockdown or fi
 |---|---|
 | You forgot your password or lost your phone | On the server PC: `cd C:\DeTechtive\backend`, then `.\.venv\Scripts\python scripts\operator_access.py EMAIL` (add `--reset-two-factor` for a lost phone) |
 | A principal cannot get in | Location page > **Add or reset a principal** > enter their email > send the link |
-| A kiosk is offline | Check its power and Wi-Fi. Sign-ins made while offline are sent when it is back |
+| A kiosk is offline | Check its power and Wi-Fi. Sign-ins and sign-outs made while offline are sent when it is back, also during a lockdown |
 | "Camera not detected" | See [FIRMWARE.md](FIRMWARE.md): the webcam belongs on the USB port, not the UART pins |
 | A payment is missing | **Payments > Update from Stripe**. This also runs by itself every six hours |
 | The portal does not open | On the server PC, as administrator: `powershell -ExecutionPolicy Bypass -File C:\DeTechtive\deploy\windows\restart.ps1` |

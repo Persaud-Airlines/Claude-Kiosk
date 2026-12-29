@@ -16,8 +16,10 @@
 
 ## Kiosks
 * **Pairing:** an 8-character code from an unambiguous alphabet, valid for 15 minutes, collision-checked. The kiosk also receives a random **pairing secret** and must present it while polling, so knowing a device UID is not enough to steal a token. The token is delivered **exactly once**.
-* **Device tokens:** 320-bit random values. Only the **SHA-256 digest** is stored. Removing a kiosk ends its access at once, and the unit erases itself the next time it connects. It does so only when it reads the exact answer `device_revoked`: a login page or proxy in front of the server can never wipe your kiosks.
+* **Device tokens:** 320-bit random values. Only the **SHA-256 digest** is stored. Removing a kiosk ends its access at once, and the unit erases itself the next time it connects. It does so only when it reads the exact answer `device_revoked`: a login page or proxy in front of the server can never wipe your kiosks. The server gives that answer only for access it remembers ending, so a lost or restored database cannot wipe them either. A kiosk without a record on the server can be paired again without the PIN, since no school could check it.
 * **Remote commands** (restart, identify, factory reset) are never delivered during a lockdown or fire. An undelivered restart expires after 10 minutes. The kiosk stores the id of the last command, so none runs twice.
+* **Moving a kiosk to another school** never moves names with it: before re-pairing, sign-ins that are still waiting are sent to the old school and the rest is erased.
+* **Nobody at the kiosk:** after 45 seconds without a touch it returns to the home screen, so a name never stays on the screen for the next student and the camera stops sending pictures.
 * **Serial numbers** are reported by the device, so they are never trusted across schools: a forged one cannot affect another school's kiosk (`test_a_serial_number_never_affects_another_school`).
 * Each request is rate-limited per device. `X-Device-UID` must match the token's device.
 * Card images are at most 2.5 MB, must be JPEG/PNG (checked by magic bytes, not just headers) and 160–4096 px. They are processed **in memory and never stored**. Only the OCR result is kept (24 h `card_scan_sessions` rows, linked to events).

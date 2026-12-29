@@ -16,7 +16,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from ..models import KioskDevice, OrganizationBoard, PairingStatus, Role, School, User
+from ..models import KioskDevice, OrganizationBoard, PairingStatus, RevokedDeviceToken, Role, School, User
 from .config import get_settings
 from .database import get_db
 from .rate_limit import enforce
@@ -31,6 +31,7 @@ STAFF_ROLES = ADMIN_ROLES | {Role.TEACHER}
 FLEET_ROLES = ADMIN_ROLES | {Role.SUPERSUDO, Role.ORG_ADMIN}
 
 DEVICE_REVOKED = "device_revoked"  # kiosks erase themselves only when they read exactly this
+DEVICE_UNKNOWN = "device_unknown"  # kiosks keep everything, and can be paired again without the school's PIN
 
 
 async def get_current_user(
@@ -139,7 +140,10 @@ async def get_paired_device(
         await db.execute(select(KioskDevice).where(KioskDevice.api_token_hash == token_hash))
     ).scalar_one_or_none()
     if device is None or device.pairing_status != PairingStatus.paired or device.classroom_id is None:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, DEVICE_REVOKED)
+        # Only access that was ended on purpose. An unknown kiosk (new server, restored backup) keeps its settings and
+        # its waiting sign-ins, and carries on by itself once the right database is back.
+        revoked = await db.get(RevokedDeviceToken, token_hash)
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, DEVICE_REVOKED if revoked else DEVICE_UNKNOWN)
     if x_device_uid and x_device_uid != device.device_uid:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Device identity mismatch")
     request.state.previous_seen_at = device.last_seen_at

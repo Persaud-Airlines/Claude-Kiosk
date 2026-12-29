@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from math import ceil
 from typing import Literal
 
 from ..core.config import get_settings
@@ -26,7 +27,7 @@ class Coverage:
     paid_by: Literal["stripe", "manual"] | None
     covered_until: datetime | None  # end of the paid period
     restricted_on: datetime | None  # when kiosks become (or became) unavailable
-    days_left: int  # whole days of grace left; 0 unless state is GRACE
+    days_left: int  # days of grace left, rounded up; 0 unless state is GRACE
 
     @property
     def paid(self) -> bool:
@@ -48,7 +49,7 @@ def coverage(school: School, now: datetime | None = None) -> Coverage:
     restricted_on = ended + GRACE
     if now >= restricted_on:
         return Coverage("RESTRICTED", None, None, restricted_on, 0)
-    return Coverage("GRACE", None, None, restricted_on, max(1, (restricted_on - now).days + 1))
+    return Coverage("GRACE", None, None, restricted_on, ceil((restricted_on - now) / timedelta(days=1)))
 
 
 def set_subscription_status(school: School, status: SubscriptionStatus, now: datetime | None = None) -> None:
