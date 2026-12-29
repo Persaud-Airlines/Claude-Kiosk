@@ -87,7 +87,11 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "The portal could not be built. The installed version was not changed." }
 } finally { Pop-Location }
 
-if ($isUpdate) {
+# Without these packages no server has ever run from this folder: a new PC that got its saved .env, or a first attempt that
+# was interrupted. There is nothing to back up then, and nothing to do it with.
+& $venvPython -c "import importlib.util as u, sys; sys.exit(0 if u.find_spec('sqlalchemy') and u.find_spec('pydantic_settings') else 1)"
+$hasRun = $LASTEXITCODE -eq 0
+if ($isUpdate -and $hasRun) {
     Write-Step "Backing up the database"
     Push-Location $backend
     & $venvPython scripts\backup.py
