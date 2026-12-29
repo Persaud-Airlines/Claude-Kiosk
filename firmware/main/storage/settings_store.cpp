@@ -97,7 +97,7 @@ void SettingsStore::setWifi(const std::string &ssid, const std::string &pass)
     setStr("ssid", ssid);
     setStr("pass", pass);
 }
-std::string SettingsStore::hostUrl() { return getStr("host", CONFIG_DT_DEFAULT_HOST_URL); }
+std::string SettingsStore::hostUrl() { return getStr("host", DT_DEFAULT_HOST_URL); }
 void SettingsStore::setHostUrl(const std::string &url)
 {
     std::string u = url;

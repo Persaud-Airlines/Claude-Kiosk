@@ -5,6 +5,9 @@
 #include "sdkconfig.h"
 
 #define DT_FIRMWARE_VERSION "1.1.0"
+// The server every kiosk uses unless someone changes it with the gear icon on its Wi-Fi screen. Not a menuconfig setting on
+// purpose: menuconfig values of an earlier build stay on the computer and would silently override a new default.
+#define DT_DEFAULT_HOST_URL "https://edu.detechtive.ca"
 #define DT_SPLASH_MS 3500
 #define DT_SUCCESS_RESET_MS 3000
 #define DT_PAIR_POLL_MS 2000

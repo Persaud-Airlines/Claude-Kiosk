@@ -1,5 +1,4 @@
 #pragma once
-#define CONFIG_DT_DEFAULT_HOST_URL "https://kiosk.example-school.org"
 #define CONFIG_DT_CAMERA_MOCK 1
 #define CONFIG_DT_UVC_WIDTH 640
 #define CONFIG_DT_UVC_HEIGHT 480

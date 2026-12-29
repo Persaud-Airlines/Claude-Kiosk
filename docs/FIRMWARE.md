@@ -44,7 +44,7 @@ pip install platformio
 cd firmware
 pio run -e kiosk-mock-camera -t upload -t monitor   # bench test: always shows the built-in sample card, never a real one
 pio run -e kiosk -t upload -t monitor               # production: USB UVC webcam
-pio run -e kiosk -t menuconfig                       # DE-TECH-TIVE Kiosk menu: default host URL, camera, USB_SEL
+pio run -e kiosk -t menuconfig                       # DE-TECH-TIVE Kiosk menu: camera, USB_SEL
 ```
 Hold **BOOT** while tapping **RESET** if the board doesn't enter download mode automatically.
 
@@ -54,7 +54,7 @@ Hold **BOOT** while tapping **RESET** if the board doesn't enter download mode a
 | `kiosk-mock-camera` | Injects `main/assets/mock_card.jpg` (Jordan Taylor) as camera frames, so the full OCR flow runs on a bare board |
 | `kiosk-secure` | Flash encryption (release mode), Secure Boot v2, **encrypted NVS**, console disabled. **Burns eFuses permanently.** Generate the signing key first: `espsecure.py generate_signing_key --version 2 secure_boot_signing_key.pem` (keep it offline). |
 
-Set the default server address before you flash a fleet: `CONFIG_DT_DEFAULT_HOST_URL` in menuconfig. It can also be changed on-device with the gear icon on the Wi-Fi step.
+Kiosks use `https://edu.detechtive.ca` (`DT_DEFAULT_HOST_URL` in `main/config.h`). It can be changed on a single kiosk with the gear icon on the Wi-Fi step.
 
 ## First boot
 1. **Splash** (3.5 s) while NVS, LVGL, Wi-Fi and NTP start.
