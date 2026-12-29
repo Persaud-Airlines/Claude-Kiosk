@@ -4,72 +4,75 @@ import { api, setAccessToken, setOnAuthLost, tryRefresh, type School, type Token
 interface AuthState {
   user: User | null;
   loading: boolean;
+  unreachable: boolean;
   school: School | null;
   schoolId: string | null;
-  setSchoolId: (id: string | null) => void;
   reloadSchool: () => Promise<void>;
   login: (email: string, password: string) => Promise<TokenResponse>;
   verifyMfa: (mfaToken: string | null, code: string) => Promise<void>;
   logout: () => Promise<void>;
+  updateUser: (changes: Partial<User>) => void;
 }
 
 const Ctx = createContext<AuthState | null>(null);
-const SUPER_SCHOOL_KEY = "dt.superSchool"; // only a non-sensitive UI preference is persisted
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
+  const [unreachable, setUnreachable] = useState(false);
   const [school, setSchool] = useState<School | null>(null);
-  const [superSchoolId, setSuperSchoolId] = useState<string | null>(() => {
-    try {
-      return sessionStorage.getItem(SUPER_SCHOOL_KEY);
-    } catch {
-      return null;
-    }
-  });
 
-  const schoolId = user?.role === "SUPERSUDO" ? superSchoolId : (user?.school_id ?? null);
-
-  const setSchoolId = useCallback((id: string | null) => {
-    setSuperSchoolId(id);
-    try {
-      if (id) sessionStorage.setItem(SUPER_SCHOOL_KEY, id);
-      else sessionStorage.removeItem(SUPER_SCHOOL_KEY);
-    } catch {
-      /* storage unavailable */
-    }
-  }, []);
+  // Only school staff have a school. The platform operator and organizations never load school records.
+  const schoolId = user?.school_id ?? null;
 
   const reloadSchool = useCallback(async () => {
-    // The platform operator has no school context: school data is never fetched for them.
-    if (!schoolId || user?.role === "SUPERSUDO") {
+    if (!schoolId) {
       setSchool(null);
       return;
     }
     try {
       setSchool(await api<School>("/api/v1/schools/current"));
     } catch {
-      setSchool(null);
+      /* keep what we have; the next reload corrects it */
     }
-  }, [schoolId, user?.role]);
+  }, [schoolId]);
 
   useEffect(() => {
+    let stop = false;
+    let retry: ReturnType<typeof setTimeout> | undefined;
     setOnAuthLost(() => {
       setAccessToken(null);
       setUser(null);
     });
-    tryRefresh()
-      .then((r) => setUser(r?.user ?? null))
-      .finally(() => setLoading(false));
+    const start = async () => {
+      try {
+        const r = await tryRefresh();
+        if (stop) return;
+        setUser(r?.user ?? null);
+        setUnreachable(false);
+        setLoading(false);
+      } catch {
+        if (stop) return;
+        setUnreachable(true); // server restarting or no internet: wait here instead of showing a sign-in form
+        retry = setTimeout(start, 4000);
+      }
+    };
+    void start();
     // Proactive refresh so long lockdown sessions never silently expire
     const t = setInterval(() => {
-      tryRefresh().then((r) => r?.user && setUser(r.user));
+      tryRefresh()
+        .then((r) => r?.user && setUser(r.user))
+        .catch(() => undefined);
     }, 20 * 60 * 1000);
-    return () => clearInterval(t);
+    return () => {
+      stop = true;
+      clearTimeout(retry);
+      clearInterval(t);
+    };
   }, []);
 
   useEffect(() => {
-    reloadSchool();
+    void reloadSchool();
   }, [reloadSchool]);
 
   const login = useCallback(async (email: string, password: string) => {
@@ -96,9 +99,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setSchool(null);
   }, []);
 
+  const updateUser = useCallback((changes: Partial<User>) => setUser((u) => (u ? { ...u, ...changes } : u)), []);
+
   const value = useMemo(
-    () => ({ user, loading, school, schoolId, setSchoolId, reloadSchool, login, verifyMfa, logout }),
-    [user, loading, school, schoolId, setSchoolId, reloadSchool, login, verifyMfa, logout],
+    () => ({ user, loading, unreachable, school, schoolId, reloadSchool, login, verifyMfa, logout, updateUser }),
+    [user, loading, unreachable, school, schoolId, reloadSchool, login, verifyMfa, logout, updateUser],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }
@@ -109,4 +114,11 @@ export function useAuth() {
   return c;
 }
 
-export const isAdminRole = (u: User | null) => !!u && u.role !== "TEACHER";
+/** Runs a school: principal or school administrator. */
+export const isAdminRole = (u: User | null) => u?.role === "PRINCIPAL" || u?.role === "SCHOOL_ADMIN";
+
+export const homePath = (u: User | null) => (u?.role === "SUPERSUDO" ? "/admin" : u?.role === "ORG_ADMIN" ? "/org" : "/");
+
+/** Where a location's page lives for this user; the principal's own location is the Kiosks page. */
+export const locationPath = (u: User | null, id: string) =>
+  u?.role === "SUPERSUDO" ? `/admin/locations/${id}` : u?.role === "ORG_ADMIN" ? `/org/locations/${id}` : "/kiosks";

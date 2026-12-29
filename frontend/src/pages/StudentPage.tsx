@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { Link, useParams } from "react-router-dom";
-import { ArrowLeft, Pencil, ShieldCheck, ShieldPlus } from "lucide-react";
+import { ArrowLeft, Download, Pencil, ShieldCheck, ShieldPlus } from "lucide-react";
 import { ErrorNote, Modal, Spinner } from "../components/ui";
-import { api, ApiError, type Classroom, type Exemption, type Flag, type LocateResult } from "../lib/api";
+import { EventFeed } from "../components/feeds";
+import { api, ApiError, download, errorText, qs, type Classroom, type Exemption, type Flag, type HallEvent, type LocateResult } from "../lib/api";
+import { useLoad } from "../lib/useLoad";
 import { isAdminRole, useAuth } from "../lib/auth";
 import { formatDateTime } from "../lib/live";
 import { LocateCard } from "./LockdownPage";
@@ -87,9 +89,40 @@ export default function StudentPage() {
           )}
         </section>
       </div>
+      <StudentHistory id={loc.student.id} tz={school?.timezone} days={school?.record_retention_days ?? 90} canExport={admin} />
       {addEx && <ExemptionModal studentId={loc.student.id} destinations={school?.kiosk_destinations_json ?? []} onClose={() => setAddEx(false)} onSaved={() => { setAddEx(false); load(); }} />}
       {editing && <StudentModal rooms={rooms} student={loc.student} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); load(); }} />}
     </>
+  );
+}
+
+/** Every sign-in and sign-out of this student that is still kept, with a date range and an export. */
+function StudentHistory({ id, tz, days, canExport }: { id: string; tz?: string; days: number; canExport: boolean }) {
+  const [since, setSince] = useState("");
+  const [until, setUntil] = useState("");
+  const [page, setPage] = useState(0);
+  const [error, setError] = useState<string | null>(null);
+  const size = 50;
+  const { data, error: loadError, reload } = useLoad(() => api<{ total: number; items: HallEvent[] }>(`/api/v1/students/${id}/events${qs({ since, until, limit: size, offset: page * size })}`), [id, since, until, page]);
+  const total = data?.total ?? 0;
+  return (
+    <section className="card mt-6">
+      <div className="flex flex-wrap items-end gap-3 border-b border-slate-100 px-4 py-3">
+        <div className="mr-auto"><h2 className="font-bold">Full history</h2><p className="text-xs text-slate-500">{data ? `${total} sign-in${total === 1 ? "" : "s"} and sign-outs` : " "}. Records are kept for {days} days.</p></div>
+        <label><span className="label">From</span><input type="date" className="input py-1.5" value={since} onChange={(e) => { setSince(e.target.value); setPage(0); }} /></label>
+        <label><span className="label">To</span><input type="date" className="input py-1.5" value={until} onChange={(e) => { setUntil(e.target.value); setPage(0); }} /></label>
+        {canExport && <button className="btn-secondary" disabled={!total} onClick={() => { setError(null); download(`/api/v1/students/${id}/events.csv${qs({ since, until })}`).catch((e) => setError(errorText(e))); }}><Download className="h-4 w-4" /> Export</button>}
+      </div>
+      <div className="px-4 pt-3 empty:hidden">{(error || loadError) && <ErrorNote error={error ?? loadError} />}</div>
+      {!data ? !loadError && <Spinner /> : total === 0 ? <p className="px-4 py-6 text-sm text-slate-500">Nothing in this period.</p> : <EventFeed events={data.items} tz={tz} showDate showStudent={false} />}
+      {loadError && <button className="m-4 btn-secondary" onClick={reload}>Try again</button>}
+      {total > size && (
+        <div className="flex items-center justify-between border-t border-slate-100 px-4 py-3 text-sm text-slate-600">
+          <span>{page * size + 1} to {Math.min(total, (page + 1) * size)} of {total}</span>
+          <span className="flex gap-2"><button className="btn-secondary py-1" disabled={page === 0} onClick={() => setPage(page - 1)}>Newer</button><button className="btn-secondary py-1" disabled={(page + 1) * size >= total} onClick={() => setPage(page + 1)}>Older</button></span>
+        </div>
+      )}
+    </section>
   );
 }
 

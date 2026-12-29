@@ -440,6 +440,11 @@ class EventOut(ORM):
     student_name: str | None = None
 
 
+class EventPage(BaseModel):
+    total: int
+    items: list[EventOut]
+
+
 class StaffEventIn(BaseModel):
     student_id: uuid.UUID
     classroom_id: uuid.UUID

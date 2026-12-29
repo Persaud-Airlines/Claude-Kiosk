@@ -1,9 +1,10 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { Navigate, useSearchParams } from "react-router-dom";
 import { KeyRound, Loader2 } from "lucide-react";
-import { ErrorNote, Logo } from "../components/ui";
-import { ApiError } from "../lib/api";
-import { useAuth } from "../lib/auth";
+import { ErrorNote } from "../components/ui";
+import { api, ApiError, errorText } from "../lib/api";
+import { homePath, useAuth } from "../lib/auth";
+import { PublicPage } from "./SetPasswordPage";
 
 const GOOGLE_ERRORS: Record<string, string> = {
   google_cancelled: "Google sign-in was cancelled.",
@@ -15,6 +16,7 @@ const GOOGLE_ERRORS: Record<string, string> = {
   google_account_mismatch: "This account is linked to a different Google account.",
   use_password_login: "Platform administrators sign in with a password.",
   account_disabled: "This account is disabled.",
+  google_not_configured: "Google sign-in is not available. Use your email and password.",
 };
 
 export default function LoginPage() {
@@ -26,13 +28,18 @@ export default function LoginPage() {
   const [code, setCode] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [google, setGoogle] = useState(false);
+  const [forgot, setForgot] = useState(false);
+  useEffect(() => {
+    api<{ google: boolean }>("/api/v1/auth/providers").then((p) => setGoogle(p.google)).catch(() => undefined);
+  }, []);
 
   const next = params.get("next");
   const googleMfa = params.get("mfa") === "1";
   const inMfa = !!mfaToken || googleMfa;
   const urlError = params.get("error");
   const safeNext = next && next.startsWith("/") && !next.startsWith("//") ? next : "/";
-  if (user) return <Navigate to={user.role === "SUPERSUDO" && safeNext === "/" ? "/admin" : safeNext} replace />;
+  if (user) return <Navigate to={safeNext === "/" ? homePath(user) : safeNext} replace />;
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -45,7 +52,7 @@ export default function LoginPage() {
         if (r.mfa_required && r.mfa_token) setMfaToken(r.mfa_token);
       }
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Unable to reach the server");
+      setError(errorText(err));
       if (err instanceof ApiError && mfaToken && err.message.includes("expired")) setMfaToken(null);
     } finally {
       setBusy(false);
@@ -53,13 +60,7 @@ export default function LoginPage() {
   };
 
   return (
-    <div className="flex min-h-screen items-center justify-center bg-gradient-to-br from-navy-900 via-navy-800 to-brand-900 p-4">
-      <div className="w-full max-w-sm">
-        <div className="mb-6 flex flex-col items-center text-center text-white">
-          <Logo className="h-16 w-16" />
-          <h1 className="mt-3 text-xl font-extrabold tracking-wide">DE-TECH-TIVE TECHNOLOGIES Inc</h1>
-          <p className="text-sm text-slate-300">Classroom Safety &amp; Accountability Systems</p>
-        </div>
+    <PublicPage>
         <form onSubmit={submit} className="card space-y-4 p-6">
           {!inMfa ? (
             <>
@@ -85,14 +86,16 @@ export default function LoginPage() {
             {busy && <Loader2 className="h-4 w-4 animate-spin" />} {inMfa ? "Verify" : "Sign in"}
           </button>
         </form>
-        <div className="mt-4 text-center">
-          <div className="mb-3 text-xs text-slate-400">or</div>
-          <a href="/api/v1/auth/google/start?next=/app/" className="btn-secondary w-full py-2.5">
-            Sign in with Google
-          </a>
-        </div>
-        <p className="mt-4 text-center text-xs text-slate-400">Authorized school staff only. All access is logged.</p>
-      </div>
-    </div>
+        {google && !inMfa && (
+          <a href="/api/v1/auth/google/start?next=/app/" className="btn-secondary mt-3 w-full py-2.5">Sign in with Google</a>
+        )}
+        {!inMfa && (
+          <div className="mt-4 text-center text-sm text-slate-300">
+            <button type="button" className="underline" aria-expanded={forgot} onClick={() => setForgot(!forgot)}>Forgot your password?</button>
+            {forgot && <p className="mt-2 rounded-lg bg-white/10 px-3 py-2 text-left">Ask for a new password link. Teachers get it from the principal, principals from their organization, and organizations from EduSafe.</p>}
+          </div>
+        )}
+        <p className="mt-4 text-center text-xs text-slate-400">Authorized staff only. All access is logged.</p>
+    </PublicPage>
   );
 }

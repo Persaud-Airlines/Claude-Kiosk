@@ -14,6 +14,19 @@ struct HttpResult {
     std::string body;
     bool transportOk() const { return status > 0; }
     bool ok() const { return status >= 200 && status < 300; }
+    /** The server explicitly ended this kiosk's access. Any other 401 (a login wall in front of the server, a proxy) must
+     *  never be taken for it, because a revoked kiosk erases itself. */
+    bool revoked() const { return status == 401 && body.find("device_revoked") != std::string::npos; }
+};
+
+struct PendingCommand {
+    std::string id, type;  // RESTART | IDENTIFY | FACTORY_RESET
+};
+
+struct Heartbeat {
+    int status = 0;
+    bool revoked = false;
+    PendingCommand command;  // id is empty when nothing is waiting
 };
 
 struct PairInit {
@@ -34,6 +47,7 @@ struct ScanResult {
     std::string firstName, lastName, sessionId, reason;
     float confidence = 0;
     int status = 0;
+    bool revoked = false;
 };
 
 class HostClient {
@@ -47,8 +61,9 @@ public:
     bool health(const std::string &baseUrl);
     PairInit pairInit();
     PairStatus pairStatus(const std::string &secret);
-    /** Returns HTTP status; on 200 fills cfg. 401 => token revoked. */
-    int heartbeat(KioskConfig &cfg, int rssi, const std::string &ip, size_t queueDepth);
+    /** Reports this kiosk's health; on success fills cfg and any waiting remote command. */
+    Heartbeat heartbeat(KioskConfig &cfg, int rssi, const std::string &ip, size_t queueDepth, bool cameraConnected);
+    HttpResult confirmCommand(const std::string &id, bool succeeded, const std::string &message);
     ScanResult scanCard(const uint8_t *jpeg, size_t len);
     HttpResult postEvent(const std::string &json);
     HttpResult postBatch(const std::string &json);

@@ -38,9 +38,9 @@ const char *const T[(int)S::Count_][3] = {
     /* Back */              {"BACK", "RETOUR", "ATRÁS"},
     /* Close */             {"CLOSE", "FERMER", "CERRAR"},
     /* PairTitle */         {"Pair this kiosk", "Associer cette borne", "Vincular este quiosco"},
-    /* PairBody */          {"A school administrator enters this code in the DE-TECH-TIVE portal (Kiosks > Pair) or scans the QR code.",
-                             "Un administrateur saisit ce code dans le portail DE-TECH-TIVE (Bornes > Associer) ou scanne le code QR.",
-                             "Un administrador ingresa este código en el portal DE-TECH-TIVE (Quioscos > Vincular) o escanea el código QR."},
+    /* PairBody */          {"A school administrator enters this code in the EduSafe portal (Kiosks > Pair) or scans the QR code.",
+                             "Un administrateur saisit ce code dans le portail EduSafe (Bornes > Associer) ou scanne le code QR.",
+                             "Un administrador ingresa este código en el portal EduSafe (Quioscos > Vincular) o escanea el código QR."},
     /* PairWaiting */       {"Waiting for an administrator…", "En attente d'un administrateur…", "Esperando a un administrador…"},
     /* PairExpiresIn */     {"Code expires in", "Le code expire dans", "El código vence en"},
     /* PairError */         {"Cannot reach the school server. Retrying…", "Serveur injoignable. Nouvel essai…", "No se puede contactar al servidor. Reintentando…"},
@@ -95,6 +95,10 @@ const char *const T[(int)S::Count_][3] = {
                              "Cette borne est indisponible, veuillez contacter le fabricant à detechtive.ca",
                              "Este quiosco no está disponible, comuníquese con el fabricante en detechtive.ca"},
     /* FireBanner */        {"FIRE — SIGN IN HERE  \xE2\x80\xA2", "INCENDIE — INSCRIS-TOI  \xE2\x80\xA2", "INCENDIO — REGÍSTRATE  \xE2\x80\xA2"},
+    /* DiagSerial */        {"Serial number", "Numéro de série", "Número de serie"},
+    /* DiagName */          {"Name", "Nom", "Nombre"},
+    /* IdentifyTitle */     {"This is the kiosk you are looking for", "Voici la borne que vous cherchez", "Este es el quiosco que busca"},
+    /* Restarting */        {"Restarting…", "Redémarrage…", "Reiniciando…"},
 };
 // clang-format on
 

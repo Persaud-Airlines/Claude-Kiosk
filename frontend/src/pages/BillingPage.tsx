@@ -1,64 +1,61 @@
 import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { CheckCircle2, CreditCard, ExternalLink, ShieldCheck } from "lucide-react";
-import { ErrorNote, PageHeader, Spinner } from "../components/ui";
-import { api, ApiError } from "../lib/api";
+import { CreditCard, ExternalLink, ShieldCheck } from "lucide-react";
+import { BillingBadge, billingSentence, PaymentsTable } from "../components/billing";
+import { ErrorNote, LoadState, PageHeader } from "../components/ui";
+import { api, errorText, type BillingState, type Payment } from "../lib/api";
 import { useAuth } from "../lib/auth";
-import { formatDateTime } from "../lib/live";
+import { formatMoney } from "../lib/format";
+import { useLoad } from "../lib/useLoad";
+import type { BillingStatus } from "./LocationPage";
 
-interface Status { subscription_status: string; current_period_end: string | null; has_customer: boolean; price_cents: number; stripe_configured: boolean; banner: boolean }
-
+/** Billing as a school sees it. When its organization pays, there is nothing to do here. */
 export default function BillingPage() {
   const { schoolId, school, reloadSchool } = useAuth();
   const [params] = useSearchParams();
-  const [st, setSt] = useState<Status | null>(null);
+  const st = useLoad(() => api<BillingStatus & BillingState>("/api/v1/billing/status"), [schoolId], 15000);
+  const pay = useLoad(() => api<{ total: number; items: Payment[] }>("/api/v1/payments?limit=100"), [schoolId]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-
+  const state = st.data?.state;
   useEffect(() => {
-    if (schoolId) api<Status>(`/api/v1/billing/status?school_id=${schoolId}`).then(setSt).catch(() => undefined);
-    if (params.get("status") === "success") reloadSchool();
-  }, [schoolId, params, reloadSchool]);
-
+    void reloadSchool(); // keeps the banner in step after paying
+  }, [state, reloadSchool]);
   const go = async (path: string) => {
     setBusy(true);
     setError(null);
     try {
-      const r = await api<{ url: string }>(path, { method: "POST", json: { school_id: schoolId } });
-      if (!r.url.startsWith("https://")) throw new ApiError(500, "Unexpected redirect URL");
-      window.location.href = r.url;
-    } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Failed");
+      window.location.assign((await api<{ url: string }>(path, { method: "POST", json: {} })).url);
+    } catch (e) {
+      setError(errorText(e));
       setBusy(false);
     }
   };
-  if (!st) return <Spinner />;
-  const active = st.subscription_status === "active" || st.subscription_status === "trialing";
+  const b = st.data;
+  if (!b) return <LoadState data={b} error={st.error} onRetry={st.reload} />;
+  const owes = ["past_due", "unpaid"].includes(b.subscription_status);
   return (
-    <div className="max-w-2xl">
+    <>
       <PageHeader title="Billing" subtitle={school?.name} />
-      {params.get("status") === "success" && <div className="mb-4 flex items-center gap-2 rounded-lg bg-emerald-50 p-3 text-sm text-emerald-800"><CheckCircle2 className="h-4 w-4" /> Thank you! Your subscription will show as active within a few seconds.</div>}
-      <div className="card p-6">
-        <div className="flex items-start justify-between">
-          <div>
-            <div className="text-sm font-semibold uppercase tracking-wide text-slate-500">School subscription</div>
-            <div className="mt-1 text-4xl font-extrabold text-slate-900">${(st.price_cents / 100).toFixed(2)}<span className="text-base font-medium text-slate-500"> / month</span></div>
-            <div className="mt-1 text-sm text-slate-500">Unlimited kiosks, staff and students for one school.</div>
+      <LoadState data={b} error={st.error} onRetry={st.reload} />
+      {params.get("status") === "success" && b.state !== "ACTIVE" && <p role="status" className="mb-4 rounded-lg bg-emerald-50 px-4 py-3 text-sm text-emerald-900">Thank you. Your subscription shows as paid here within a minute.</p>}
+      <section className="card max-w-2xl p-6">
+        <div className="flex items-start justify-between gap-3">
+          <div><div className="label">School subscription</div><div className="text-3xl font-extrabold text-slate-900">{formatMoney(b.price.amount_cents, b.price.currency)} <span className="text-base font-medium text-slate-500">per month</span></div></div>
+          <BillingBadge b={b} />
+        </div>
+        <p className="mt-4 text-sm text-slate-700">{billingSentence(b)}</p>
+        {b.managed_by_organization ? <p className="mt-2 text-sm text-slate-600"><b>{b.managed_by_organization}</b> pays for this school. Please contact them about invoices or cards.</p> : (
+          <div className="mt-5 flex flex-wrap gap-2">
+            {!owes && b.paid_by !== "stripe" && <button className="btn-primary" disabled={busy || !b.stripe_configured} onClick={() => go("/api/v1/billing/create-checkout-session")}><CreditCard className="h-4 w-4" /> Subscribe</button>}
+            {b.has_customer && <button className="btn-secondary" disabled={busy || !b.stripe_configured} onClick={() => go("/api/v1/billing/create-portal-session")}><ExternalLink className="h-4 w-4" /> {owes ? "Update card and pay" : "Cards and invoices"}</button>}
           </div>
-          <span className={`badge px-3 py-1 text-sm ${active ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800"}`}>{st.subscription_status.replace("_", " ")}</span>
-        </div>
-        {st.current_period_end && <p className="mt-4 text-sm text-slate-600">Current period ends {formatDateTime(st.current_period_end, school?.timezone)}</p>}
-        <div className="mt-6 flex flex-wrap gap-2">
-          {!active && <button className="btn-primary" disabled={busy || !st.stripe_configured} onClick={() => go("/api/v1/billing/create-checkout-session")}><CreditCard className="h-4 w-4" /> Subscribe with Stripe</button>}
-          {st.has_customer && <button className="btn-secondary" disabled={busy || !st.stripe_configured} onClick={() => go("/api/v1/billing/create-portal-session")}><ExternalLink className="h-4 w-4" /> Manage billing, cards &amp; invoices</button>}
-        </div>
-        {!st.stripe_configured && <p className="mt-3 text-xs text-amber-700">Stripe keys are not configured on this server (STRIPE_SECRET_KEY).</p>}
-        <ErrorNote error={error} />
-      </div>
-      <div className="mt-4 flex gap-3 rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900">
-        <ShieldCheck className="h-5 w-5 shrink-0" />
-        <p><b>Safety-first grace policy:</b> even if a payment fails, student sign-ins, the emergency locator and lockdown roll-call are never switched off.</p>
-      </div>
-    </div>
+        )}
+        {!b.stripe_configured && !b.managed_by_organization && <p className="mt-3 text-sm text-amber-800">Card payments are not available yet. Please contact EduSafe to arrange payment.</p>}
+        <div className="mt-3"><ErrorNote error={error} /></div>
+      </section>
+      <p className="mt-4 flex max-w-2xl gap-3 rounded-lg border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-900"><ShieldCheck className="h-5 w-5 shrink-0" /><span><b>Emergencies always work.</b> If a payment is late, kiosks keep working for 7 days. After that only everyday sign-ins stop: lockdown and fire sign-in, the locator and the roll-call are never switched off.</span></p>
+      <section className="card mt-6"><h2 className="border-b border-slate-100 px-4 py-3 font-bold text-slate-900">Payments</h2><LoadState data={pay.data} error={pay.error} onRetry={pay.reload} />{pay.data && <PaymentsTable items={pay.data.items} showLocation={false} />}</section>
+    </>
   );
 }

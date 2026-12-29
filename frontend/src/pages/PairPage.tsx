@@ -1,39 +1,66 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useNavigate, useSearchParams } from "react-router-dom";
-import { CheckCircle2, Link2 } from "lucide-react";
-import { ErrorNote, PageHeader } from "../components/ui";
-import { api, ApiError, type Classroom } from "../lib/api";
-import { useAuth } from "../lib/auth";
+import { CheckCircle2 } from "lucide-react";
+import { ErrorNote, Field, LoadState, PageHeader } from "../components/ui";
+import { api, errorText, type KioskDevice, type Location, type LocationDetail } from "../lib/api";
+import { locationPath, useAuth } from "../lib/auth";
+import { roomLabel } from "../lib/format";
+import { useLoad } from "../lib/useLoad";
 
+/** Opened by scanning the QR code on a new kiosk. */
 export default function PairPage() {
+  const { user, schoolId } = useAuth();
   const [params] = useSearchParams();
   const nav = useNavigate();
+  const [chosen, setChosen] = useState("");
+  const several = !schoolId; // operators and organizations first choose where the kiosk goes
+  const list = useLoad(() => (several ? api<Location[]>("/api/v1/locations") : Promise.resolve([])), [several]);
+  const id = schoolId ?? (chosen || (list.data?.length === 1 ? list.data[0].id : ""));
+  const loc = useLoad(() => (id ? api<LocationDetail>(`/api/v1/locations/${id}`) : Promise.resolve(null)), [id]);
   return (
     <div className="mx-auto max-w-lg">
-      <PageHeader title="Pair a classroom kiosk" subtitle="Assign the kiosk showing this code to a room." />
-      <div className="card p-5">
-        <PairForm initialCode={params.get("code") ?? ""} deviceUid={params.get("uid") ?? undefined} onPaired={() => setTimeout(() => nav("/kiosks"), 1800)} />
+      <PageHeader title="Pair a kiosk" subtitle="Put the kiosk that shows this code into a room." />
+      <div className="card space-y-4 p-5">
+        <LoadState data={list.data} error={list.error} onRetry={list.reload} />
+        {several && list.data && (
+          <Field label="Location">
+            <select className="input" value={id} onChange={(e) => setChosen(e.target.value)}>
+              <option value="">Choose…</option>
+              {list.data.map((l) => <option key={l.id} value={l.id}>{l.name}{l.organization_name && user?.role === "SUPERSUDO" ? ` (${l.organization_name})` : ""}</option>)}
+            </select>
+          </Field>
+        )}
+        {id && !loc.data && <LoadState data={loc.data} error={loc.error} onRetry={loc.reload} />}
+        {loc.data && <PairForm key={loc.data.id} location={loc.data} initialCode={params.get("code") ?? ""} deviceUid={params.get("uid") ?? undefined} onDone={() => nav(locationPath(user, id))} />}
       </div>
     </div>
   );
 }
 
-export function PairForm({ initialCode = "", deviceUid, onPaired }: { initialCode?: string; deviceUid?: string; onPaired: () => void }) {
-  const { schoolId } = useAuth();
+export function PairForm({ location, roomId: presetRoom, initialCode = "", deviceUid, onPaired, onDone }: {
+  location: LocationDetail;
+  roomId?: string;
+  initialCode?: string;
+  deviceUid?: string;
+  onPaired?: () => void;
+  onDone: () => void;
+}) {
+  const free = location.rooms.find((r) => r.kiosks.length === 0) ?? location.rooms[0];
   const [code, setCode] = useState(initialCode);
-  const [rooms, setRooms] = useState<Classroom[]>([]);
-  const [roomId, setRoomId] = useState("");
+  const [roomId, setRoomId] = useState(presetRoom ?? free?.id ?? "__new");
   const [newRoom, setNewRoom] = useState("");
   const [newRoomName, setNewRoomName] = useState("");
+  const [name, setName] = useState("");
   const [error, setError] = useState<string | null>(null);
-  const [done, setDone] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState<KioskDevice | null>(null);
+  const taken = location.rooms.find((r) => r.id === roomId)?.kiosks.length ?? 0;
 
   useEffect(() => {
-    if (schoolId) api<Classroom[]>(`/api/v1/schools/${schoolId}/classrooms`).then((r) => {
-      setRooms(r);
-      if (r.length) setRoomId(r[0].id);
-    }).catch(() => undefined);
-  }, [schoolId]);
+    if (!done) return;
+    const t = setTimeout(onDone, 6000);
+    return () => clearTimeout(t);
+  }, [done, onDone]);
 
   const format = (v: string) => {
     const c = v.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 8);
@@ -43,48 +70,48 @@ export function PairForm({ initialCode = "", deviceUid, onPaired }: { initialCod
   const submit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
+    setBusy(true);
     try {
-      const body = roomId === "__new"
-        ? { pairing_code: code, device_uid: deviceUid, school_id: schoolId, new_room_number: newRoom, new_room_name: newRoomName || null }
-        : { pairing_code: code, device_uid: deviceUid, school_id: schoolId, classroom_id: roomId };
-      const r = await api<{ room_number: string }>("/api/v1/kiosks/claim", { method: "POST", json: body });
-      setDone(r.room_number);
-      onPaired();
+      const room = roomId === "__new" ? { new_room_number: newRoom, new_room_name: newRoomName || null } : { classroom_id: roomId };
+      setDone(await api<KioskDevice>("/api/v1/kiosks/claim", { method: "POST", json: { pairing_code: code, device_uid: deviceUid, school_id: location.id, name: name || null, ...room } }));
+      onPaired?.();
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Pairing failed");
+      setError(errorText(err));
+    } finally {
+      setBusy(false);
     }
   };
 
   if (done) return (
-    <div className="flex flex-col items-center gap-2 py-6 text-center">
+    <div className="flex flex-col items-center gap-2 py-4 text-center" role="status">
       <CheckCircle2 className="h-12 w-12 text-emerald-500" />
-      <p className="text-lg font-bold">Kiosk paired to Room {done}</p>
-      <p className="text-sm text-slate-500">The kiosk will switch to its home screen within a few seconds.</p>
+      <p className="text-lg font-bold">{done.name ? `${done.name} is` : "The kiosk is"} paired to {roomLabel(done.room_number ?? "").replace("Room", "room")}</p>
+      {done.serial_number && <p className="font-mono text-sm text-slate-600">{done.serial_number}</p>}
+      <p className="text-sm text-slate-500">It switches to its home screen within a few seconds.</p>
+      <button className="btn-secondary mt-2" onClick={onDone}>Done</button>
     </div>
   );
 
   return (
     <form onSubmit={submit} className="space-y-4">
-      <div>
-        <label className="label">Pairing code shown on the kiosk</label>
-        <input className="input text-center font-mono text-3xl font-bold tracking-widest" placeholder="XXXX-XXXX" required value={code} onChange={(e) => setCode(format(e.target.value))} autoFocus={!initialCode} />
-        {deviceUid && <p className="mt-1 flex items-center gap-1 text-xs text-slate-500"><Link2 className="h-3 w-3" /> Device {deviceUid}</p>}
-      </div>
-      <div>
-        <label className="label">Classroom</label>
+      <Field label="Code shown on the kiosk">
+        <input className="input text-center font-mono text-3xl font-bold tracking-widest" placeholder="XXXX-XXXX" required autoComplete="off" value={code} onChange={(e) => setCode(format(e.target.value))} autoFocus={!initialCode} />
+      </Field>
+      <Field label="Room" hint={taken ? "This room already has a kiosk. That is fine for a room with two doors." : undefined}>
         <select className="input" value={roomId} onChange={(e) => setRoomId(e.target.value)}>
-          {rooms.map((r) => <option key={r.id} value={r.id}>Room {r.room_number}{r.room_name ? ` · ${r.room_name}` : ""}</option>)}
+          {location.rooms.map((r) => <option key={r.id} value={r.id}>{roomLabel(r.room_number)}{r.room_name ? ` · ${r.room_name}` : ""}{r.kiosks.length ? " (has a kiosk)" : ""}</option>)}
           <option value="__new">+ New room…</option>
         </select>
-      </div>
+      </Field>
       {roomId === "__new" && (
         <div className="grid grid-cols-2 gap-3">
-          <input className="input" required placeholder="Room # (e.g. 204)" value={newRoom} onChange={(e) => setNewRoom(e.target.value)} />
-          <input className="input" placeholder="Name (optional)" value={newRoomName} onChange={(e) => setNewRoomName(e.target.value)} />
+          <Field label="Room number"><input className="input" required maxLength={40} placeholder="204" value={newRoom} onChange={(e) => setNewRoom(e.target.value)} /></Field>
+          <Field label="Room name"><input className="input" maxLength={200} placeholder="Optional" value={newRoomName} onChange={(e) => setNewRoomName(e.target.value)} /></Field>
         </div>
       )}
+      <Field label="Name for this kiosk" hint="Optional. You can change it later."><input className="input" maxLength={60} placeholder="Front hallway" value={name} onChange={(e) => setName(e.target.value)} /></Field>
       <ErrorNote error={error} />
-      <button className="btn-primary w-full py-2.5" disabled={code.length !== 9}>Pair kiosk</button>
+      <button className="btn-primary w-full py-2.5" disabled={code.length !== 9 || busy}>Pair kiosk</button>
     </form>
   );
 }

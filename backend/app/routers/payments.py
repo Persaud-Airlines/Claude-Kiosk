@@ -3,13 +3,11 @@ sees its own."""
 from __future__ import annotations
 
 import asyncio
-import csv
-import io
 import uuid
 from datetime import date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -20,6 +18,7 @@ from ..core.deps import get_location, get_organization, require_fleet, require_s
 from ..models import OrganizationBoard, Payment, PaymentMethod, PaymentSource, PaymentStatus, Role, School, User
 from ..schemas import ManualPaymentCreate, PaymentOut, PaymentPage
 from ..services import stripe_gateway
+from ..services.csv_export import csv_response
 from ..services.directory import money
 from ..services.payments import outstanding, received_between, refresh_paid_until, sync_from_stripe
 
@@ -115,12 +114,6 @@ async def payment_summary(
     }
 
 
-def _cell(value) -> str:
-    """Spreadsheet programs run cells that start with these characters as formulas."""
-    text = "" if value is None else str(value)
-    return "'" + text if text[:1] in ("=", "+", "-", "@", "\t", "\r") else text
-
-
 @router.get("/export.csv")
 async def export_payments(
     organization_id: uuid.UUID | None = None, school_id: uuid.UUID | None = None,
@@ -135,20 +128,20 @@ async def export_payments(
     def day(value: datetime | None) -> str:
         return value.astimezone(zone).date().isoformat() if value else ""
 
+    def last_day(value: datetime | None) -> str:  # periods end at midnight after the last covered day
+        return day(value - timedelta(seconds=1)) if value else ""
+
     def amount(cents: int) -> str:
         return f"{cents / 100:.2f}"
 
-    buf = io.StringIO()
-    out = csv.writer(buf)
-    out.writerow(["Issued", "Paid", "Organization", "Location", "Status", "Method", "Reference", "Currency", "Due", "Paid amount",
-                  "Refunded", "Covers from", "Covers until"])
-    for p in rows:
-        out.writerow([day(p.issued_at), day(p.paid_at), _cell(p.organization_name), _cell(p.school_name), p.status.value,
-                      p.method.value, _cell(p.reference), p.currency.upper(), amount(p.amount_due_cents),
-                      amount(p.amount_paid_cents), amount(p.amount_refunded_cents), day(p.period_start), day(p.period_end)])
-    # The byte-order mark makes Excel read accented names correctly.
-    return Response("\ufeff" + buf.getvalue(), media_type="text/csv; charset=utf-8",
-                    headers={"Content-Disposition": f'attachment; filename="edusafe-payments-{date.today().isoformat()}.csv"'})
+    return csv_response(
+        "edusafe-payments",
+        ["Issued", "Paid", "Organization", "Location", "Status", "Method", "Reference", "Currency", "Due", "Paid amount", "Refunded",
+         "Covers from", "Covers until"],
+        ([day(p.issued_at), day(p.paid_at), p.organization_name, p.school_name, p.status.value, p.method.value, p.reference,
+          p.currency.upper(), amount(p.amount_due_cents), amount(p.amount_paid_cents), amount(p.amount_refunded_cents),
+          day(p.period_start), last_day(p.period_end)] for p in rows),
+    )
 
 
 # ------------------------------------------------------------------------------------------------ operator only

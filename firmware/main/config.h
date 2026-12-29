@@ -4,7 +4,7 @@
 
 #include "sdkconfig.h"
 
-#define DT_FIRMWARE_VERSION "1.0.0"
+#define DT_FIRMWARE_VERSION "1.1.0"
 #define DT_SPLASH_MS 3500
 #define DT_SUCCESS_RESET_MS 3000
 #define DT_PAIR_POLL_MS 2000
@@ -14,6 +14,8 @@
 #define DT_SCAN_TIMEOUT_MS 9000
 #define DT_MANUAL_ENTRY_HINT_MS 8000
 #define DT_DIAG_LONG_PRESS_MS 5000
+#define DT_IDENTIFY_MS 20000
+#define DT_COMMAND_MAX_WAIT_MS 60000  // a remote command waits at most this long for a student to finish
 
 // ---------------------------------------------------------------- display (RGB565 parallel)
 #define LCD_H_RES 800

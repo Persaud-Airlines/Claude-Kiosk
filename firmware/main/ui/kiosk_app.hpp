@@ -65,6 +65,7 @@ private:
     void refreshTopBar();
     void showDiagnostics();
     void showStartOverConfirm();
+    void showIdentify();
     void showPinPad(bool factoryReset);
     void closeModal();
     void toast(const char *text, uint32_t color);
@@ -122,6 +123,7 @@ private:
     lv_obj_t *modal_ = nullptr;
     lv_obj_t *toast_ = nullptr;
     lv_timer_t *toastTimer_ = nullptr;
+    lv_timer_t *identifyTimer_ = nullptr;
     lv_timer_t *stateTimer_ = nullptr;  // splash / success auto-advance
     lv_timer_t *previewTimer_ = nullptr;
     uint16_t previewW_ = 0, previewH_ = 0;

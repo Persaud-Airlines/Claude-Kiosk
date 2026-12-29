@@ -133,6 +133,7 @@ KioskConfig SettingsStore::config()
     uint8_t rs = 0;
     nvs_get_u8(handle_, "restr", &rs);
     c.restricted = rs != 0;
+    c.deviceName = getStr("dname");
     return c;
 }
 
@@ -153,16 +154,25 @@ void SettingsStore::saveConfig(const KioskConfig &c)
         nvs_commit(handle_);
     }
     if (old.emergency != c.emergency) setStr("emerg", c.emergency);
+    if (old.deviceName != c.deviceName) setStr("dname", c.deviceName);
     if (old.restricted != c.restricted) {
         nvs_set_u8(handle_, "restr", c.restricted ? 1 : 0);
         nvs_commit(handle_);
     }
 }
 
+std::string SettingsStore::lastCommandId() { return getStr("cmdid"); }
+
+bool SettingsStore::setLastCommandId(const std::string &id)
+{
+    Guard g(lock_);
+    return nvs_set_str(handle_, "cmdid", id.c_str()) == ESP_OK && nvs_commit(handle_) == ESP_OK;
+}
+
 void SettingsStore::clearPairing()
 {
     Guard g(lock_);
-    for (const char *k : {"token", "school", "room", "roomname", "roomid", "dest", "lockdown", "emerg", "restr"}) nvs_erase_key(handle_, k);
+    for (const char *k : {"token", "school", "room", "roomname", "roomid", "dest", "lockdown", "emerg", "restr", "dname", "cmdid"}) nvs_erase_key(handle_, k);
     nvs_commit(handle_);
 }
 

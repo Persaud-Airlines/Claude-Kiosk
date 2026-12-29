@@ -23,6 +23,7 @@ enum class S {
     RePair, FactoryReset, EnterPin, PinWrong, PinOffline, DeviceRevoked,
     StartOver, StartOverTitle, StartOverBody,
     Unavailable, FireBanner,
+    DiagSerial, DiagName, IdentifyTitle, Restarting,
     Count_
 };
 

@@ -1,6 +1,7 @@
 import { Link } from "react-router-dom";
 import { ArrowRightLeft, Clock, CloudOff, DoorOpen } from "lucide-react";
 import type { HallEvent, OutNow } from "../lib/api";
+import { formatDate } from "../lib/format";
 import { formatTime, formatUtc } from "../lib/live";
 import { AccommodationBadge, Empty, EventBadge } from "./ui";
 
@@ -29,15 +30,29 @@ export function OutNowList({ items, tz, showRoom = true }: { items: OutNow[]; tz
   );
 }
 
-export function EventFeed({ events, tz, showRoom = true }: { events: HallEvent[]; tz?: string; showRoom?: boolean }) {
+/** How the entry was made, when it was not a normal card scan. */
+function EntryBadges({ e }: { e: HallEvent }) {
+  return (
+    <div className="flex flex-wrap gap-1">
+      {e.was_offline_queued && (
+        <span className="badge bg-slate-100 text-slate-600" title="Recorded while the kiosk was offline">
+          <CloudOff className="h-3 w-3" /> offline
+        </span>
+      )}
+      {e.entry_method !== "CARD_OCR" && <span className="badge bg-slate-100 text-slate-600">{e.entry_method === "STAFF" ? "by staff" : "typed name"}</span>}
+    </div>
+  );
+}
+
+export function EventFeed({ events, tz, showRoom = true, showStudent = true, showDate = false }: { events: HallEvent[]; tz?: string; showRoom?: boolean; showStudent?: boolean; showDate?: boolean }) {
   if (!events.length) return <Empty title="No activity yet today" />;
   return (
     <div className="overflow-x-auto">
       <table className="min-w-full divide-y divide-slate-100">
         <thead>
           <tr>
-            <th className="th">Time (local / UTC)</th>
-            <th className="th">Student</th>
+            <th className="th">{showDate ? "Date and time" : "Time (local / UTC)"}</th>
+            {showStudent && <th className="th">Student</th>}
             <th className="th">Action</th>
             {showRoom && <th className="th">Room</th>}
             <th className="th">Destination</th>
@@ -47,24 +62,19 @@ export function EventFeed({ events, tz, showRoom = true }: { events: HallEvent[]
           {events.map((e) => (
             <tr key={e.id} className={e.is_lockdown_cross_room ? "bg-amber-50" : undefined}>
               <td className="td whitespace-nowrap">
-                <div className="font-medium tabular-nums">{formatTime(e.occurred_at_utc, tz)}</div>
-                <div className="text-xs text-slate-400 tabular-nums">{formatUtc(e.occurred_at_utc)}</div>
+                {showDate && <div className="font-medium">{formatDate(e.occurred_at_utc, tz)}</div>}
+                <div className={`tabular-nums ${showDate ? "text-slate-600" : "font-medium"}`}>{formatTime(e.occurred_at_utc, tz)}</div>
+                {!showDate && <div className="text-xs text-slate-500 tabular-nums">{formatUtc(e.occurred_at_utc)}</div>}
               </td>
-              <td className="td">
+              {showStudent && <td className="td">
                 <Link to={`/students/${e.student_id}`} className="font-semibold text-slate-900 hover:underline">
                   {e.student_name ?? `${e.scanned_first_name} ${e.scanned_last_name}`}
                 </Link>
-                <div className="flex flex-wrap gap-1">
-                  {e.was_offline_queued && (
-                    <span className="badge bg-slate-100 text-slate-600" title="Recorded while the kiosk was offline">
-                      <CloudOff className="h-3 w-3" /> offline
-                    </span>
-                  )}
-                  {e.entry_method !== "CARD_OCR" && <span className="badge bg-slate-100 text-slate-600">{e.entry_method.toLowerCase()}</span>}
-                </div>
-              </td>
+                <EntryBadges e={e} />
+              </td>}
               <td className="td">
                 <EventBadge type={e.event_type} />
+                {!showStudent && <EntryBadges e={e} />}
                 {e.is_lockdown_cross_room && (
                   <div className="mt-1 badge bg-amber-200 text-amber-900" title="Signed into a room other than their homeroom / origin room">
                     <ArrowRightLeft className="h-3 w-3" /> cross-room

@@ -12,6 +12,7 @@ export default function ClassroomsPage() {
   const [rooms, setRooms] = useState<Classroom[] | null>(null);
   const [teachers, setTeachers] = useState<User[]>([]);
   const [editing, setEditing] = useState<Classroom | "new" | null>(null);
+  const [everyRoom, setEveryRoom] = useState(false);
 
   const load = useCallback(async () => {
     if (!schoolId) return;
@@ -23,15 +24,18 @@ export default function ClassroomsPage() {
   }, [load]);
 
   if (!rooms) return <Spinner />;
+  // Teachers start with the rooms assigned to them, and can open any other room when they need to.
+  const mine = rooms.filter((r) => r.assigned_teacher_id === user?.id);
+  const shown = admin || everyRoom || mine.length === 0 ? rooms : mine;
   const teacherName = (id: string | null) => teachers.find((t) => t.id === id)?.full_name ?? "—";
   return (
     <>
-      <PageHeader title="Classrooms" subtitle="Select a room to open its live sign-in / sign-out feed." actions={admin && <button className="btn-primary" onClick={() => setEditing("new")}><Plus className="h-4 w-4" /> Add classroom</button>} />
+      <PageHeader title={shown === mine ? "My classrooms" : "Classrooms"} subtitle="Open a room to see who is out and to sign students in or out." actions={!admin && mine.length > 0 ? <button className="btn-secondary" onClick={() => setEveryRoom(!everyRoom)}>{everyRoom ? "Only my classrooms" : `All ${rooms.length} classrooms`}</button> : admin && <button className="btn-primary" onClick={() => setEditing("new")}><Plus className="h-4 w-4" /> Add classroom</button>} />
       <div className="card overflow-x-auto">
         <table className="min-w-full divide-y divide-slate-100">
           <thead><tr><th className="th">Room</th><th className="th">Name</th>{admin && <th className="th">Teacher</th>}<th className="th">Kiosk</th><th className="th">Out now</th><th className="th" /></tr></thead>
           <tbody className="divide-y divide-slate-50">
-            {rooms.map((r) => (
+            {shown.map((r) => (
               <tr key={r.id} className="hover:bg-slate-50">
                 <td className="td font-bold"><Link to={`/classrooms/${r.id}`} className="hover:underline">{r.room_number}</Link></td>
                 <td className="td">{r.room_name ?? "—"}</td>

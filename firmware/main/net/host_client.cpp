@@ -3,6 +3,7 @@
 #include <cstring>
 #include "config.h"
 #include "cJSON.h"
+#include "device_info.hpp"
 #include "esp_crt_bundle.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
@@ -50,6 +51,7 @@ bool parseConfig(const char *json, KioskConfig &out, std::string *token)
     out.lockdown = out.emergency == "LOCKDOWN";
     cJSON *rs = cJSON_GetObjectItem(root, "restricted");
     out.restricted = cJSON_IsTrue(rs);
+    out.deviceName = str(root, "device_name");
     cJSON *dest = cJSON_GetObjectItem(root, "destinations");
     if (cJSON_IsArray(dest)) {
         out.destinations.clear();
@@ -127,6 +129,8 @@ PairInit HostClient::pairInit()
     cJSON *b = cJSON_CreateObject();
     cJSON_AddStringToObject(b, "device_uid", SettingsStore::get().deviceUid().c_str());
     cJSON_AddStringToObject(b, "firmware_version", DT_FIRMWARE_VERSION);
+    std::string serial = serialNumber();
+    if (!serial.empty()) cJSON_AddStringToObject(b, "serial_number", serial.c_str());
     std::string loc = SettingsStore::get().locale();
     if (!loc.empty()) cJSON_AddStringToObject(b, "locale", loc.c_str());
     char *s = cJSON_PrintUnformatted(b);
@@ -166,22 +170,48 @@ PairStatus HostClient::pairStatus(const std::string &secret)
     return ps;
 }
 
-int HostClient::heartbeat(KioskConfig &cfg, int rssi, const std::string &ip, size_t queueDepth)
+Heartbeat HostClient::heartbeat(KioskConfig &cfg, int rssi, const std::string &ip, size_t queueDepth, bool cameraConnected)
 {
     cJSON *b = cJSON_CreateObject();
     cJSON_AddStringToObject(b, "firmware_version", DT_FIRMWARE_VERSION);
     cJSON_AddStringToObject(b, "ip_address", ip.c_str());
     if (rssi > -127 && rssi < 0) cJSON_AddNumberToObject(b, "wifi_rssi", rssi);
     cJSON_AddNumberToObject(b, "offline_queue_depth", (double)queueDepth);
+    std::string serial = serialNumber();
+    if (!serial.empty()) cJSON_AddStringToObject(b, "serial_number", serial.c_str());
+    cJSON_AddNumberToObject(b, "uptime_seconds", (double)uptimeSeconds());
+    cJSON_AddStringToObject(b, "reset_reason", resetReason());
+    cJSON_AddBoolToObject(b, "camera_connected", cameraConnected);
+    cJSON *caps = cJSON_AddArrayToObject(b, "capabilities");
+    for (const char *c : {"RESTART", "IDENTIFY", "FACTORY_RESET"}) cJSON_AddItemToArray(caps, cJSON_CreateString(c));
     char *s = cJSON_PrintUnformatted(b);
     HttpResult r = request("POST", "/api/v1/kiosk/heartbeat", s);
     cJSON_free(s);
     cJSON_Delete(b);
+    Heartbeat hb;
+    hb.status = r.status;
+    hb.revoked = r.revoked();
     if (r.ok()) {
         KioskConfig fresh = cfg;
         if (parseConfig(r.body.c_str(), fresh)) cfg = fresh;
+        cJSON *root = cJSON_Parse(r.body.c_str());
+        cJSON *cmd = cJSON_GetObjectItem(root, "command");
+        if (cJSON_IsObject(cmd)) hb.command = {str(cmd, "id"), str(cmd, "type")};
+        cJSON_Delete(root);
     }
-    return r.status;
+    return hb;
+}
+
+HttpResult HostClient::confirmCommand(const std::string &id, bool succeeded, const std::string &message)
+{
+    cJSON *b = cJSON_CreateObject();
+    cJSON_AddBoolToObject(b, "succeeded", succeeded);
+    if (!message.empty()) cJSON_AddStringToObject(b, "message", message.c_str());
+    char *s = cJSON_PrintUnformatted(b);
+    HttpResult r = request("POST", "/api/v1/kiosk/commands/" + id + "/ack", s);
+    cJSON_free(s);
+    cJSON_Delete(b);
+    return r;
 }
 
 ScanResult HostClient::scanCard(const uint8_t *jpeg, size_t len)
@@ -189,6 +219,7 @@ ScanResult HostClient::scanCard(const uint8_t *jpeg, size_t len)
     ScanResult s;
     HttpResult r = request("POST", "/api/v1/kiosk/scan-card", "", "image/jpeg", true, jpeg, len, DT_SCAN_TIMEOUT_MS);
     s.status = r.status;
+    s.revoked = r.revoked();
     if (!r.ok()) return s;
     cJSON *root = cJSON_Parse(r.body.c_str());
     if (!root) return s;

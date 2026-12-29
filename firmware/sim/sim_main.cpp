@@ -21,6 +21,8 @@
 
 #include "app_bus.hpp"
 #include "camera_provider.hpp"
+#include "config.h"
+#include "device_info.hpp"
 #include "i18n.hpp"
 #include "kiosk_app.hpp"
 #include "lvgl.h"
@@ -70,6 +72,11 @@ void SettingsStore::savePairing(const std::string &t, const KioskConfig &c) { se
 KioskConfig SettingsStore::config() { return g_cfg; }
 void SettingsStore::saveConfig(const KioskConfig &c) { g_cfg = c; }
 void SettingsStore::clearPairing() { g_kv.erase("token"); }
+std::string SettingsStore::lastCommandId() { return getStr("cmdid"); }
+bool SettingsStore::setLastCommandId(const std::string &id) { setStr("cmdid", id); return true; }
+std::string serialNumber() { return "EDU-44BD8DF754D8"; }
+const char *resetReason() { return "power on"; }
+uint32_t uptimeSeconds() { return g_tick / 1000; }
 void SettingsStore::factoryReset() { g_kv.clear(); }
 std::string joinDestinations(const std::vector<std::string> &d)
 {
@@ -186,6 +193,7 @@ KioskConfig demoConfig(bool lockdown)
     c.destinations = {"Washroom", "Office", "Library", "Guidance", "Water", "Other"};
     c.lockdown = lockdown;
     c.emergency = lockdown ? "LOCKDOWN" : "NONE";
+    c.deviceName = "Front hallway";
     return c;
 }
 
@@ -431,6 +439,45 @@ int main(int argc, char **argv)
     g_pressed = false;
     run(200);
     shot("16_diagnostics");
+    tap(600, 400);                // CLOSE
 
-    return 0;
+    // Remote commands from the portal.
+    auto post_cfg = [](bool lockdown) {
+        auto *m = new UiMsg();
+        m->type = Msg::ConfigUpdated;
+        m->cfg = dt::demoConfig(lockdown);
+        dt::post_ui(m);
+        run(400);
+    };
+    auto post = [](Msg t) {
+        auto *m = new UiMsg();
+        m->type = t;
+        dt::post_ui(m);
+        run(400);
+    };
+    post_cfg(false);
+    int failures = 0;
+    auto check = [&](bool ok, const char *what) {
+        printf("%s %s\n", ok ? "PASS" : "FAIL", what);
+        if (!ok) ++failures;
+    };
+    check(dt::net_snapshot().uiIdle, "an unused home screen accepts remote commands");
+    tap(204, 268);                // SIGN OUT: a student starts using the kiosk
+    run(300);
+    check(!dt::net_snapshot().uiIdle, "a student in the middle of signing out is not interrupted");
+    tap(100, 82);                 // BACK
+    run(300);
+    post(Msg::Identify);
+    shot("20_identify");
+    check(!dt::net_snapshot().uiIdle, "the identify screen covers the home screen");
+    run(DT_IDENTIFY_MS + 500);
+    check(dt::net_snapshot().uiIdle, "the identify screen closes by itself");
+    post(Msg::Identify);
+    post_cfg(true);
+    shot("21_lockdown_closes_identify");
+    check(dt::net_snapshot().uiIdle, "a lockdown closes whatever covers the sign-in screen");
+    post_cfg(false);
+    post(Msg::Restarting);
+    shot("22_restarting");
+    return failures;
 }

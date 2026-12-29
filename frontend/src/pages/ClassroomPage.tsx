@@ -99,6 +99,11 @@ export function ManualEventModal({ type, classroomId, destinations, onClose, onD
   const [dest, setDest] = useState(destinations[0] ?? "Other");
   const [notes, setNotes] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [adding, setAdding] = useState<{ first_name: string; last_name: string; student_number: string } | null>(null);
+  const startAdding = () => {
+    const words = q.trim().split(/\s+/).filter((w) => !/\d/.test(w));
+    setAdding({ first_name: words[0] ?? "", last_name: words.slice(1).join(" "), student_number: "" });
+  };
 
   useEffect(() => {
     if (q.trim().length < 2 || !schoolId) return setMatches([]);
@@ -110,11 +115,14 @@ export function ManualEventModal({ type, classroomId, destinations, onClose, onD
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!student) return setError("Choose a student");
+    if (!student && !adding) return setError("Choose a student");
     try {
+      // Someone who is not on the list yet is added first, then signed in or out like everyone else.
+      const who = student ?? (await api<Student>("/api/v1/students", { method: "POST", json: { ...adding, student_number: adding!.student_number || null } }));
+      if (!student) setStudent(who);
       await api("/api/v1/events/staff", {
         method: "POST",
-        json: { student_id: student.id, classroom_id: classroomId, event_type: type, destination: type === "SIGN_OUT" ? dest : null, notes: notes || null },
+        json: { student_id: who.id, classroom_id: classroomId, event_type: type, destination: type === "SIGN_OUT" ? dest : null, notes: notes || null },
       });
       onDone();
     } catch (err) {
@@ -130,6 +138,15 @@ export function ManualEventModal({ type, classroomId, destinations, onClose, onD
             <span className="font-semibold">{student.first_name} {student.last_name}</span>
             {!presetStudent && <button type="button" className="text-sm text-brand-600" onClick={() => setStudent(null)}>change</button>}
           </div>
+        ) : adding ? (
+          <div className="space-y-3 rounded-lg bg-slate-50 p-3">
+            <div className="flex items-center justify-between text-sm"><b>New student</b><button type="button" className="text-brand-700 underline" onClick={() => setAdding(null)}>Search instead</button></div>
+            <div className="grid grid-cols-2 gap-3">
+              <label><span className="label">First name</span><input className="input" autoFocus required maxLength={100} value={adding.first_name} onChange={(e) => setAdding({ ...adding, first_name: e.target.value })} /></label>
+              <label><span className="label">Last name</span><input className="input" required maxLength={100} value={adding.last_name} onChange={(e) => setAdding({ ...adding, last_name: e.target.value })} /></label>
+            </div>
+            <label className="block"><span className="label">Student number</span><input className="input" maxLength={40} placeholder="Optional" value={adding.student_number} onChange={(e) => setAdding({ ...adding, student_number: e.target.value })} /></label>
+          </div>
         ) : (
           <div>
             <label className="label">Student</label>
@@ -143,6 +160,7 @@ export function ManualEventModal({ type, classroomId, destinations, onClose, onD
                 </li>
               ))}
             </ul>
+            <button type="button" className="mt-2 text-sm font-semibold text-brand-700 underline" onClick={startAdding}>Not on the list? Add a new student</button>
           </div>
         )}
         {type === "SIGN_OUT" && (

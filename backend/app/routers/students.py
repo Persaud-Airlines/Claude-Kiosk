@@ -4,7 +4,8 @@ from __future__ import annotations
 import csv
 import io
 import uuid
-from datetime import datetime
+from datetime import date, datetime, time, timedelta
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
 from sqlalchemy import func, or_, select
@@ -24,6 +25,7 @@ from ..models import (
 )
 from ..schemas import (
     EventOut,
+    EventPage,
     LocateResult,
     OutNowItem,
     RosterImportResult,
@@ -32,6 +34,7 @@ from ..schemas import (
     StudentOut,
     StudentUpdate,
 )
+from ..services.csv_export import csv_response
 from ..services.events import EventRejected, broadcast_event, record_event
 from ..services.flagging import active_exemptions
 from ..services.locator import currently_out, latest_events, roll_call, student_timeline
@@ -110,11 +113,14 @@ async def create_student(
     body: StudentCreate,
     request: Request,
     school_id: uuid.UUID | None = None,
-    user: User = Depends(require_admin),
+    user: User = Depends(require_staff),
     db: AsyncSession = Depends(get_db),
 ):
+    """Teachers may add a student too: someone new is standing in the doorway and has to be signed out or in."""
     sid = resolve_school_id(user, school_id)
     first, last = clean_person_name(body.first_name), clean_person_name(body.last_name)
+    if not first or not last:
+        raise HTTPException(422, "Enter a first and a last name")
     if body.homeroom_classroom_id:
         await _check_room(db, sid, body.homeroom_classroom_id)
     st = Student(
@@ -122,6 +128,7 @@ async def create_student(
         student_number=(body.student_number or "").strip() or None, homeroom_classroom_id=body.homeroom_classroom_id,
         grade=body.grade,
     )
+    await _number_must_be_free(db, sid, st.student_number)
     db.add(st)
     await db.flush()
     await audit(db, "CREATE_STUDENT", request=request, actor_user_id=user.id, school_id=sid, target=f"student:{st.id}")
@@ -144,9 +151,14 @@ async def update_student(
     data = body.model_dump(exclude_unset=True)
     if data.get("homeroom_classroom_id"):
         await _check_room(db, st.school_id, data["homeroom_classroom_id"])
+    if "student_number" in data:
+        data["student_number"] = (data["student_number"] or "").strip() or None
+        await _number_must_be_free(db, st.school_id, data["student_number"], but=st.id)
     for k, v in data.items():
-        if k in ("first_name", "last_name") and v:
-            v = clean_person_name(v)
+        if k in ("first_name", "last_name", "is_active") and v is None:
+            continue
+        if k in ("first_name", "last_name") and not (v := clean_person_name(v)):
+            raise HTTPException(422, "Enter a first and a last name")
         setattr(st, k, v)
     st.normalized_name = normalize_name(st.first_name, st.last_name)
     await audit(db, "UPDATE_STUDENT", request=request, actor_user_id=user.id, school_id=st.school_id,
@@ -224,6 +236,14 @@ async def import_roster(
                 details={"created": created, "updated": updated, "skipped": skipped})
     await db.commit()
     return RosterImportResult(created=created, updated=updated, skipped=skipped, errors=errors)
+
+
+async def _number_must_be_free(db: AsyncSession, school_id: uuid.UUID, number: str | None, but: uuid.UUID | None = None) -> None:
+    if not number:
+        return
+    other = (await db.execute(select(Student).where(Student.school_id == school_id, Student.student_number == number))).scalar_one_or_none()
+    if other is not None and other.id != but:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"Student number {number} already belongs to {other.first_name} {other.last_name}")
 
 
 async def _check_room(db: AsyncSession, school_id: uuid.UUID, room_id: uuid.UUID) -> Classroom:
@@ -389,6 +409,55 @@ async def locate_one(student_id: uuid.UUID, user: User = Depends(require_staff),
     return await _locate(db, await db.get(School, st.school_id), st)
 
 
+async def _student_history(
+    db: AsyncSession, user: User, student_id: uuid.UUID, since: date | None, until: date | None
+) -> tuple[Student, School, list]:
+    st = await db.get(Student, student_id)
+    if st is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found")
+    ensure_same_school(user, st.school_id)
+    school = await db.get(School, st.school_id)
+    zone = ZoneInfo(school.timezone)
+    conds = [HallPassEvent.student_id == st.id]
+    if since:
+        conds.append(HallPassEvent.occurred_at_utc >= datetime.combine(since, time.min, tzinfo=zone))
+    if until:
+        conds.append(HallPassEvent.occurred_at_utc < datetime.combine(until + timedelta(days=1), time.min, tzinfo=zone))
+    return st, school, conds
+
+
+@router.get("/students/{student_id}/events", response_model=EventPage)
+async def student_history(
+    student_id: uuid.UUID, since: date | None = None, until: date | None = None,
+    limit: int = Query(default=50, ge=1, le=500), offset: int = Query(default=0, ge=0),
+    user: User = Depends(require_staff), db: AsyncSession = Depends(get_db),
+):
+    """Every sign-in and sign-out of one student that is still kept (90 or 180 days)."""
+    _, _, conds = await _student_history(db, user, student_id, since, until)
+    total = (await db.execute(select(func.count()).select_from(HallPassEvent).where(*conds))).scalar_one()
+    rows = (await db.execute(select(HallPassEvent).where(*conds).order_by(HallPassEvent.occurred_at_utc.desc())
+                             .limit(limit).offset(offset))).scalars().all()
+    return EventPage(total=total, items=await _events_out(db, list(rows)))
+
+
+@router.get("/students/{student_id}/events.csv")
+async def export_student_history(
+    student_id: uuid.UUID, request: Request, since: date | None = None, until: date | None = None,
+    user: User = Depends(require_admin), db: AsyncSession = Depends(get_db),
+):
+    st, school, conds = await _student_history(db, user, student_id, since, until)
+    rows = (await db.execute(select(HallPassEvent).where(*conds).order_by(HallPassEvent.occurred_at_utc))).scalars().all()
+    zone = ZoneInfo(school.timezone)
+    lines = []
+    for e in await _events_out(db, list(rows)):
+        local = e.occurred_at_utc.astimezone(zone)
+        lines.append([local.date().isoformat(), local.strftime("%H:%M:%S"), "Signed out" if e.event_type == EventType.SIGN_OUT else "Signed in",
+                      e.room_number, e.destination, e.entry_method.value, e.notes])
+    await audit(db, "EXPORT_STUDENT_HISTORY", request=request, actor_user_id=user.id, school_id=school.id,
+                target=f"student:{st.id}", details={"rows": len(lines)}, commit=True)
+    return csv_response(f"{st.last_name}-{st.first_name}-history", ["Date", "Time", "Action", "Room", "Destination", "Entered by", "Notes"], lines)
+
+
 @router.get("/schools/{school_id}/roll-call")
 async def lockdown_roll_call(
     school_id: uuid.UUID, request: Request, user: User = Depends(require_staff), db: AsyncSession = Depends(get_db)
@@ -406,8 +475,6 @@ async def student_stats(
     school_id: uuid.UUID, days: int = Query(default=7, ge=1, le=90), user: User = Depends(require_admin),
     db: AsyncSession = Depends(get_db),
 ):
-    from datetime import timedelta
-
     from ..core.security import utcnow
 
     ensure_same_school(user, school_id)

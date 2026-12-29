@@ -63,7 +63,7 @@ void apply_config(const KioskConfig &cfg)
 // kiosk comes back as a brand-new device that must be set up and paired again.
 void handle_revoked()
 {
-    ESP_LOGW(TAG, "device token rejected (401): factory reset");
+    ESP_LOGW(TAG, "access ended by the server: factory reset");
     post_ui(msg(Msg::Revoked));
     vTaskDelay(pdMS_TO_TICKS(3000));  // long enough for the on-screen notice
     SettingsStore::get().factoryReset();
@@ -122,9 +122,7 @@ void submit_event(HostClient &host, const JobMsg &j)
         post_ui(m);
         return;
     }
-    if (r.status == 401) {
-        // Keep the student's record: queue it so it is replayed if the kiosk is re-paired to the same school.
-        OfflineQueue::get().push(mark_offline(body));
+    if (r.revoked()) {
         handle_revoked();
         return;
     }
@@ -132,7 +130,9 @@ void submit_event(HostClient &host, const JobMsg &j)
         post_ui(msg(Msg::Unavailable));
         return;
     }
-    if (r.status >= 400 && r.status < 500) {
+    // 401 / 403 (something in front of the server), 408 and 429 are temporary: the sign-in is kept and sent again later.
+    bool temporary = r.status == 401 || r.status == 403 || r.status == 408 || r.status == 429;
+    if (r.status >= 400 && r.status < 500 && !temporary) {
         auto *m = msg(Msg::EventRejected);
         m->i = r.status;
         post_ui(m);
@@ -162,7 +162,7 @@ bool flush_queue(HostClient &host)
     cJSON_free(s);
     cJSON_Delete(root);
     HttpResult r = host.postBatch(body);
-    if (r.status == 401) {
+    if (r.revoked()) {
         handle_revoked();
         return false;
     }
@@ -194,6 +194,47 @@ bool flush_queue(HostClient &host)
     return true;
 }
 
+// ---------------------------------------------------------------------- remote commands
+// The server keeps offering a command until it is confirmed. The id of the last one carried out is stored, so a command
+// that comes back (after the restart it caused, or after a lost reply) is only confirmed, never repeated.
+void run_command(HostClient &host, const PendingCommand &cmd)
+{
+    auto &store = SettingsStore::get();
+    if (cmd.id == store.lastCommandId()) {
+        host.confirmCommand(cmd.id, true, cmd.type == "RESTART" ? "Restarted" : "Done");
+        return;
+    }
+    ESP_LOGW(TAG, "remote command: %s", cmd.type.c_str());
+    if (cmd.type == "IDENTIFY") {
+        store.setLastCommandId(cmd.id);
+        post_ui(msg(Msg::Identify));
+        host.confirmCommand(cmd.id, true, "Shown on the screen");
+    } else if (cmd.type == "RESTART") {
+        if (!store.setLastCommandId(cmd.id)) {  // not remembered: it would restart again after every restart
+            host.confirmCommand(cmd.id, false, "Could not write to storage");
+            return;
+        }
+        post_ui(msg(Msg::Restarting));
+        vTaskDelay(pdMS_TO_TICKS(2000));
+        platform_restart();  // confirmed after the restart, when the kiosk is really back
+    } else if (cmd.type == "FACTORY_RESET") {
+        // Last chance for sign-ins that were made while offline.
+        for (size_t left = OfflineQueue::get().size(); left > 0;) {
+            if (!flush_queue(host) || OfflineQueue::get().size() >= left) break;
+            left = OfflineQueue::get().size();
+        }
+        size_t lost = OfflineQueue::get().size();
+        char note[64];
+        if (lost) snprintf(note, sizeof note, "Erased, %u unsent sign-ins lost", (unsigned)lost);
+        else snprintf(note, sizeof note, "Erased");
+        HttpResult r = host.confirmCommand(cmd.id, true, note);
+        if (r.ok() || r.revoked()) handle_revoked();
+        // Not confirmed: keep working. The server offers the command again.
+    } else {
+        host.confirmCommand(cmd.id, false, "Not supported by software " DT_FIRMWARE_VERSION);
+    }
+}
+
 // --------------------------------------------------------------------------- net worker
 void net_task(void *)
 {
@@ -201,6 +242,8 @@ void net_task(void *)
     std::string pairSecret;
     int64_t pairExpiresAt = 0, nextPairPoll = 0, nextHeartbeat = 0, nextFlush = 0;
     bool hostUp = false;
+    PendingCommand command;
+    int64_t commandDeadline = 0;
 
     auto publish_health = [&]() {
         NetSnapshot &s = net_snapshot();
@@ -334,15 +377,29 @@ void net_task(void *)
         if (SettingsStore::get().paired() && wifi && t >= nextHeartbeat) {
             nextHeartbeat = t + DT_HEARTBEAT_MS;
             KioskConfig cfg = SettingsStore::get().config();
-            int st = host.heartbeat(cfg, WifiManager::get().rssi(), WifiManager::get().ip(), OfflineQueue::get().size());
-            hostUp = st == 200;
-            if (st == 200) apply_config(cfg);
-            else if (st == 401) handle_revoked();
+            Heartbeat hb = host.heartbeat(cfg, WifiManager::get().rssi(), WifiManager::get().ip(), OfflineQueue::get().size(),
+                                          s_cam->connected());
+            hostUp = hb.status == 200;
+            if (hostUp) {
+                apply_config(cfg);
+                if (hb.command.id != command.id) {
+                    command = hb.command;  // also clears one that was cancelled in the meantime
+                    commandDeadline = t + DT_COMMAND_MAX_WAIT_MS;
+                }
+            } else if (hb.revoked) {
+                handle_revoked();
+            }
             if (!hostUp) nextHeartbeat = t + 10000;  // retry sooner while the host is down
             publish_health();
         } else if (!wifi && hostUp) {
             hostUp = false;
             publish_health();
+        }
+
+        // Let a student finish first. Never during a lockdown or fire: a kiosk that restarts cannot take sign-ins.
+        if (!command.id.empty() && wifi && hostUp && (net_snapshot().uiIdle || t >= commandDeadline)) {
+            if (SettingsStore::get().config().emergency == "NONE") run_command(host, command);
+            command = {};
         }
 
         if (SettingsStore::get().paired() && wifi && hostUp && t >= nextFlush) {
@@ -394,7 +451,7 @@ void scan_task(void *)
             post_ui(msg(Msg::Unavailable));
             continue;
         }
-        if (r.status == 401) {
+        if (r.revoked) {
             s_scan_active = false;
             handle_revoked();
             continue;

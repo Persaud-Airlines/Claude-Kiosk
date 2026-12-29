@@ -17,6 +17,8 @@ enum class Msg {
     EventDone, EventQueued, EventRejected,
     PinOk, PinBad, PinOffline,
     Unavailable,  // subscription lapsed beyond grace: normal use is disabled
+    Identify,     // portal asked "which one is this?": show name and serial number in large type
+    Restarting,   // portal asked for a restart: short notice before the screen goes dark
 };
 
 struct UiMsg {
@@ -52,6 +54,7 @@ struct NetSnapshot {
     volatile int queueDepth = 0;
     volatile int rssi = -127;  // Wi-Fi signal (dBm) for the top-bar indicator
     volatile bool cameraConnected = false;
+    volatile bool uiIdle = false;  // home screen, nobody using the kiosk: a good moment for a remote command
 };
 NetSnapshot &net_snapshot();
 

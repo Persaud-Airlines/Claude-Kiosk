@@ -5,6 +5,7 @@
 #include <cstring>
 #include <strings.h>
 #include "config.h"
+#include "device_info.hpp"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "i18n.hpp"
@@ -382,6 +383,7 @@ void KioskApp::onTick(lv_timer_t *t)
         self->lastUtc_ = utc;
         lv_label_set_text(self->tbUtc_, utc.c_str());
     }
+    net_snapshot().uiIdle = !self->modal_ && (self->state_ == KioskState::HOME || self->state_ == KioskState::UNAVAILABLE);
     if (self->state_ == KioskState::CAMERA_SCAN && self->scanStatus_ && !self->cam_->connected()) {
         lv_label_set_text(self->scanStatus_, tr(S::CameraMissing));
         lv_obj_set_style_text_color(self->scanStatus_, C(STATUS_WARN), 0);
@@ -462,7 +464,9 @@ void KioskApp::handle(UiMsg &m)
     case Msg::ConfigUpdated: {
         bool destChanged = joinDestinations(cfg_.destinations) != joinDestinations(m.cfg.destinations);
         bool modeChanged = m.cfg.emergency != cfg_.emergency || m.cfg.restricted != cfg_.restricted;
+        bool emergencyStarted = m.cfg.emergency != "NONE" && cfg_.emergency == "NONE";
         cfg_ = m.cfg;
+        if (emergencyStarted && !onWizard) closeModal();  // nothing may cover the sign-in screen now
         if (!onWizard && state_ != KioskState::BOOT_SPLASH) refreshTopBar();
         if (destChanged && state_ == KioskState::SIGNOUT_SELECT) go(KioskState::SIGNOUT_SELECT);
         if (!onWizard && state_ != KioskState::BOOT_SPLASH && restrictedNow() && state_ != KioskState::UNAVAILABLE) {
@@ -477,6 +481,13 @@ void KioskApp::handle(UiMsg &m)
             cfg_.restricted = true;
             go(KioskState::UNAVAILABLE);
         }
+        break;
+    case Msg::Identify:
+        if (!onWizard) showIdentify();
+        break;
+    case Msg::Restarting:
+        closeModal();
+        toast(tr(S::Restarting), SURFACE_HI);
         break;
     case Msg::NetStatus:
         if (!onWizard && state_ != KioskState::BOOT_SPLASH) refreshTopBar();
@@ -870,12 +881,15 @@ void KioskApp::buildPairing()
     lv_obj_set_pos(spinner, 720, 412);
     lv_obj_set_style_arc_color(spinner, C(ACCENT), LV_PART_INDICATOR);
 
-    lv_obj_t *back = button(content_, 32, 404, 220, 60, SURFACE_HI, nullptr, nullptr);
+    lv_obj_t *back = button(content_, 32, 404, 296, 60, SURFACE_HI, nullptr, nullptr);
     lv_obj_set_flex_flow(back, LV_FLEX_FLOW_ROW);
     lv_obj_set_style_pad_column(back, 10, 0);
     label(back, ICON_WIFI, &dt_icons_32);
     label(back, tr(S::WifiTitle), &dt_font_20);
     onClick(back, [](lv_event_t *) { KioskApp::get().goWizard(WizardStep::WIFI); });
+    std::string serial = std::string(tr(S::DiagSerial)) + "  " + serialNumber();
+    lv_obj_t *sn = label(content_, serial.c_str(), &dt_font_16, TEXT_DIM);
+    lv_obj_set_pos(sn, 356, 424);
 
     if (!pairCode_.empty() && !pairUrl_.empty()) lv_qrcode_update(pairQr_, pairUrl_.c_str(), pairUrl_.size());
     post_job(new JobMsg{Job::StartPairing});
@@ -1218,6 +1232,10 @@ void KioskApp::buildSuccess()
 // =========================================================================== modals
 void KioskApp::closeModal()
 {
+    if (identifyTimer_) {
+        lv_timer_del(identifyTimer_);
+        identifyTimer_ = nullptr;
+    }
     if (modal_) {
         lv_obj_del_async(modal_);
         modal_ = nullptr;
@@ -1245,11 +1263,12 @@ void KioskApp::showDiagnostics()
     std::string room = cfg_.schoolName + " / " + tr(S::Room) + " " + cfg_.roomNumber;
     struct Row { const char *k; std::string v; };
     const Row rows[] = {
+        {tr(S::DiagSerial), serialNumber()}, {tr(S::DiagName), cfg_.deviceName.empty() ? "\xE2\x80\x94" : cfg_.deviceName},
         {tr(S::DiagUid), SettingsStore::get().deviceUid()}, {tr(S::DiagIp), w.ip()}, {tr(S::DiagRssi), rssi},
         {tr(S::DiagFw), "v" DT_FIRMWARE_VERSION}, {tr(S::DiagQueue), queue}, {tr(S::DiagHost), host},
         {tr(S::DiagCamera), cam}, {tr(S::Room), room},
     };
-    lv_coord_t y = 64;
+    lv_coord_t y = 62;
     for (const auto &r : rows) {
         lv_obj_t *k = label(p, r.k, &dt_font_16, TEXT_DIM);
         lv_obj_set_pos(k, 24, y);
@@ -1257,7 +1276,7 @@ void KioskApp::showDiagnostics()
         lv_label_set_long_mode(v, LV_LABEL_LONG_DOT);
         lv_obj_set_width(v, 380);
         lv_obj_set_pos(v, 196, y);
-        y += 32;
+        y += 27;
     }
     lv_obj_t *re = button(p, 24, 340, 176, 60, STATUS_WARN, tr(S::RePair), &dt_font_20, DARK_TEXT);
     lv_obj_t *fr = button(p, 212, 340, 200, 60, RED, tr(S::FactoryReset), &dt_font_20);
@@ -1265,6 +1284,27 @@ void KioskApp::showDiagnostics()
     onClick(re, [](lv_event_t *) { KioskApp::get().showPinPad(false); });
     onClick(fr, [](lv_event_t *) { KioskApp::get().showPinPad(true); });
     onClick(cl, [](lv_event_t *) { KioskApp::get().closeModal(); });
+}
+
+// Someone pressed "Identify" in the portal: make this unit easy to spot across a hallway, then get out of the way.
+void KioskApp::showIdentify()
+{
+    closeModal();
+    modal_ = box(lv_layer_top(), 0, 0, LCD_H_RES, LCD_V_RES, 0x1F57C9);
+    lv_obj_add_flag(modal_, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t *t = wrapLabel(modal_, tr(S::IdentifyTitle), &dt_font_24, 720, TEXT, LV_TEXT_ALIGN_CENTER);
+    lv_obj_align(t, LV_ALIGN_TOP_MID, 0, 70);
+    std::string name = cfg_.deviceName.empty() ? std::string(tr(S::Room)) + " " + cfg_.roomNumber : cfg_.deviceName;
+    lv_obj_t *n = wrapLabel(modal_, name.c_str(), &dt_font_bold_56, 740, TEXT, LV_TEXT_ALIGN_CENTER);
+    lv_obj_align(n, LV_ALIGN_CENTER, 0, -10);
+    std::string sub = cfg_.schoolName + " \xE2\x80\xA2 " + tr(S::Room) + " " + cfg_.roomNumber;
+    lv_obj_t *r = wrapLabel(modal_, sub.c_str(), &dt_font_24, 740, TEXT, LV_TEXT_ALIGN_CENTER);
+    lv_obj_align(r, LV_ALIGN_BOTTOM_MID, 0, -100);
+    lv_obj_t *sn = label(modal_, serialNumber().c_str(), &dt_font_bold_28);
+    lv_obj_align(sn, LV_ALIGN_BOTTOM_MID, 0, -48);
+    onClick(modal_, [](lv_event_t *) { KioskApp::get().closeModal(); });
+    identifyTimer_ = lv_timer_create(
+        [](lv_timer_t *timer) { static_cast<KioskApp *>(timer->user_data)->closeModal(); }, DT_IDENTIFY_MS, this);
 }
 
 void KioskApp::showStartOverConfirm()

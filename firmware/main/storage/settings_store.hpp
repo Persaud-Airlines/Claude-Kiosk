@@ -19,6 +19,7 @@ struct KioskConfig {
     bool lockdown = false;
     std::string emergency = "NONE";  // NONE | LOCKDOWN | FIRE: emergencies take sign-ins only
     bool restricted = false;         // subscription lapsed beyond the grace period
+    std::string deviceName;          // chosen in the portal, e.g. "Front hallway"
 };
 
 class SettingsStore {
@@ -41,6 +42,9 @@ public:
     KioskConfig config();
     void saveConfig(const KioskConfig &cfg);
     void clearPairing();
+    /** Id of the last remote command this kiosk carried out, so that none runs twice. Survives restarts. */
+    std::string lastCommandId();
+    bool setLastCommandId(const std::string &id);
     void factoryReset();  // erases everything, including Wi-Fi and the device identity
 
 private:

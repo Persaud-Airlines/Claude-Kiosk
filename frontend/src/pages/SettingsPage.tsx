@@ -37,7 +37,7 @@ export default function SettingsPage() {
         json: { name: f.name, address: f.address || null, timezone: f.timezone, kiosk_destinations_json: f.dest, flag_threshold_count: f.day, flag_threshold_weekly_count: f.week, flag_duration_minutes: f.minutes, record_retention_days: f.retention, allowed_email_domains: f.domains.split(",").map((d) => d.trim()).filter(Boolean), ...(f.pin ? { kiosk_admin_pin: f.pin } : {}) },
       });
       await reloadSchool();
-      setMsg("Saved. Kiosks pick up changes on their next heartbeat (≤ 30 s).");
+      setMsg("Saved. Kiosks show the changes within 30 seconds.");
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "Failed");
     }

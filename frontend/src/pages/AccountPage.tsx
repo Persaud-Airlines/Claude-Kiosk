@@ -6,7 +6,7 @@ import { api, ApiError } from "../lib/api";
 import { useAuth } from "../lib/auth";
 
 export default function AccountPage() {
-  const { user, logout } = useAuth();
+  const { user, logout, updateUser } = useAuth();
   const [cur, setCur] = useState("");
   const [next, setNext] = useState("");
   const [msg, setMsg] = useState<string | null>(null);
@@ -43,6 +43,7 @@ export default function AccountPage() {
         setTimeout(logout, 1500);
       } else {
         setMfaOn(true);
+        updateUser({ mfa_enabled: true });
         setEnroll(null);
         setMsg("Two-factor authentication is now on.");
       }
@@ -58,7 +59,7 @@ export default function AccountPage() {
       <form onSubmit={changePw} className="card space-y-3 p-5">
         <h2 className="flex items-center gap-2 font-bold"><KeyRound className="h-4 w-4" /> Change password</h2>
         <input className="input" type="password" autoComplete="current-password" placeholder="Current password" required value={cur} onChange={(e) => setCur(e.target.value)} />
-        <input className="input" type="password" autoComplete="new-password" placeholder="New password (12+ chars)" minLength={12} required value={next} onChange={(e) => setNext(e.target.value)} />
+        <input className="input" type="password" autoComplete="new-password" placeholder="New password (12 or more characters)" minLength={12} required value={next} onChange={(e) => setNext(e.target.value)} />
         <button className="btn-primary">Update password</button>
       </form>
       <div className="card space-y-3 p-5">
