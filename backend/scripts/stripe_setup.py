@@ -56,14 +56,15 @@ def find_or_create_price(client: stripe.StripeClient, currency: str, cents: int)
 
 
 def webhook(client: stripe.StripeClient, url: str, have_secret: bool) -> str | None:
-    """Returns a new signing secret, or None when the existing webhook could be kept."""
+    """Returns a new signing secret, None when the existing webhook was kept, or "" if Stripe did not show the secret."""
     for w in client.v1.webhook_endpoints.list(params={"limit": 100}).data:
         if w.url == url:
             if have_secret:
                 client.v1.webhook_endpoints.update(w.id, params={"enabled_events": EVENTS})
                 return None
             client.v1.webhook_endpoints.delete(w.id)  # Stripe shows a secret only once, so an unknown one is useless
-    return client.v1.webhook_endpoints.create(params={"url": url, "enabled_events": EVENTS, "description": "EduSafe payments"}).secret
+    made = client.v1.webhook_endpoints.create(params={"url": url, "enabled_events": EVENTS, "description": "EduSafe payments"})
+    return made.to_dict().get("secret") or ""
 
 
 def customer_page(client: stripe.StripeClient) -> None:
@@ -119,6 +120,9 @@ def main() -> int:
         values["STRIPE_WEBHOOK_SECRET"] = secret
     set_env(values, env_path)
     print(f"\nDone. The settings are in {env_path}.")
+    if secret == "":
+        print("One step is left: Stripe did not show the webhook's signing secret. In Stripe, open Developers > Webhooks,\n"
+              f"click {url}, copy the signing secret (whsec_...) and put it into that file as STRIPE_WEBHOOK_SECRET=")
     print("Now restart the server:  powershell -ExecutionPolicy Bypass -File ..\\deploy\\windows\\restart.ps1")
     return 0
 

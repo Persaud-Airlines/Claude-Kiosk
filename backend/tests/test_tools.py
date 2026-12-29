@@ -133,3 +133,117 @@ def test_every_import_is_in_the_requirements():
             if top not in sys.stdlib_module_names and not local and top not in optional and names.get(top, top).lower() not in declared:
                 missing.add(f"{top} ({f.name})")
     assert not missing
+
+
+def test_stripe_setup_creates_the_webhook_once(monkeypatch):
+    sys.path.insert(0, str(BACKEND_DIR / "scripts"))
+    import stripe_setup
+
+    url = "https://edu.example.com/api/v1/billing/webhook"
+
+    class Hook(dict):
+        __getattr__ = dict.__getitem__
+        to_dict = dict.copy
+
+    class Endpoints:
+        def __init__(self, existing, secret="whsec_new"):
+            self.items, self.secret, self.calls = existing, secret, []
+
+        def list(self, params):
+            return Hook(data=self.items)
+
+        def update(self, wid, params):
+            self.calls.append(("update", wid, params["enabled_events"] == stripe_setup.EVENTS))
+
+        def delete(self, wid):
+            self.calls.append(("delete", wid))
+
+        def create(self, params):
+            self.calls.append(("create", params["url"]))
+            return Hook(id="we_new", **({"secret": self.secret} if self.secret else {}))
+
+    def run(endpoints, have_secret):
+        client = type("C", (), {"v1": type("V", (), {"webhook_endpoints": endpoints})})
+        return stripe_setup.webhook(client, url, have_secret), endpoints.calls
+
+    mine, other = Hook(id="we_1", url=url), Hook(id="we_2", url="https://someone-else.example.com/hook")
+    assert run(Endpoints([other]), False) == ("whsec_new", [("create", url)])
+    assert run(Endpoints([other, mine]), True) == (None, [("update", "we_1", True)])
+    # The secret of an existing webhook cannot be read again: it is replaced. Webhooks of other programs are not touched.
+    assert run(Endpoints([other, mine]), False) == ("whsec_new", [("delete", "we_1"), ("create", url)])
+    assert run(Endpoints([], secret=None), False)[0] == ""
+
+
+def _live_database(path: Path, school: str) -> dict:
+    env = _sqlite_env(path)
+    subprocess.run([PY, "-m", "alembic", "upgrade", "head"], cwd=BACKEND_DIR, env={**os.environ, **env}, check=True, capture_output=True)
+    con = sqlite3.connect(path)
+    con.execute("PRAGMA journal_mode=WAL")
+    con.execute("INSERT INTO organizations_boards (id, name, created_at) VALUES (?, 'Board', '2027-01-01 08:00:00.000000')", (uuid.uuid4().hex,))
+    _add_school(con, school)
+    con.close()
+    return env
+
+
+def _add_school(con, name: str) -> None:
+    cols = [c for c in con.execute("PRAGMA table_info(schools)").fetchall() if c[3] and c[4] is None]  # NOT NULL without a default
+    known = {"id": uuid.uuid4().hex, "name": name, "timezone": "America/Toronto", "subscription_status": "none",
+             "kiosk_destinations_json": "[]", "created_at": "2027-01-01 08:00:00.000000", "allowed_email_domains": "[]"}
+    values = {c[1]: known.get(c[1], 0) for c in cols}
+    con.execute(f"INSERT INTO schools ({', '.join(values)}) VALUES ({', '.join('?' * len(values))})", list(values.values()))
+    con.commit()
+
+
+def _schools(path: Path) -> list[str]:
+    con = sqlite3.connect(path)
+    try:
+        return sorted(r[0] for r in con.execute("SELECT name FROM schools"))
+    finally:
+        con.close()
+
+
+def test_restoring_a_backup(tmp_path):
+    db, folder = tmp_path / "live.db", tmp_path / "backups"
+    env = {**_live_database(db, "Before"), "BACKUP_DIR": str(folder)}
+    assert tool("backup.py", **env).returncode == 0
+    backup = next(folder.glob("*.db.gz"))
+    con = sqlite3.connect(db)
+    _add_school(con, "After the backup")
+    con.close()
+    assert backup.name in tool("restore.py", **env).stdout, "without a file name the backups are listed"
+
+    # A wrong file never replaces the data.
+    (folder / "detechtive-broken.db.gz").write_bytes(backup.read_bytes()[:2000])
+    (tmp_path / "photo.db.gz").write_bytes(b"not a backup")
+    for wrong in ("detechtive-broken.db.gz", str(tmp_path / "photo.db.gz"), "missing.db.gz"):
+        r = tool("restore.py", wrong, **env)
+        assert r.returncode == 1 and "Nothing was changed" in r.stderr, (wrong, r.stdout, r.stderr)
+    assert _schools(db) == ["After the backup", "Before"]
+
+    r = tool("restore.py", backup.name, **env)
+    assert r.returncode == 0 and "1 school(s)" in r.stdout, r.stderr
+    assert _schools(db) == ["Before"]
+    saved = next(folder.glob("detechtive-before-restore-*.db.gz"))
+    assert tool("restore.py", saved.name, **env).returncode == 0  # and back again: nothing was lost
+    assert _schools(db) == ["After the backup", "Before"]
+
+
+def test_restoring_over_a_damaged_database(tmp_path):
+    db, folder = tmp_path / "live.db", tmp_path / "backups"
+    env = {**_live_database(db, "Kept"), "BACKUP_DIR": str(folder)}
+    assert tool("backup.py", **env).returncode == 0
+    db.write_bytes(b"\x00" * 5000)
+    r = tool("restore.py", next(folder.glob("*.db.gz")).name, **env)
+    assert r.returncode == 0, r.stderr
+    assert _schools(db) == ["Kept"] and list(folder.glob("detechtive-before-restore-*.damaged"))
+
+
+def test_a_new_pc_without_a_database_has_nothing_to_back_up(tmp_path):
+    r = tool("backup.py", **_sqlite_env(tmp_path / "none.db"), BACKUP_DIR=str(tmp_path / "b"))
+    assert r.returncode == 0 and "nothing to back up" in r.stdout and not (tmp_path / "none.db").exists()
+
+
+def test_a_lost_encryption_key_refuses_codes_instead_of_crashing():
+    from app.core.security import verify_totp
+
+    assert verify_totp("[unreadable: encryption key mismatch]", "123456") is False

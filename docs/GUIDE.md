@@ -54,4 +54,5 @@ Commands reach a kiosk within 30 seconds and are blocked during a lockdown or fi
 | A kiosk is offline | Check its power and Wi-Fi. Sign-ins and sign-outs made while offline are sent when it is back, also during a lockdown |
 | "Camera not detected" | See [FIRMWARE.md](FIRMWARE.md): the webcam belongs on the USB port, not the UART pins |
 | A payment is missing | **Payments > Update from Stripe**. This also runs by itself every six hours |
+| The server PC is broken, or data is missing | [DEPLOYMENT.md](DEPLOYMENT.md), "When the server PC is broken". Kiosks keep taking sign-ins meanwhile |
 | The portal does not open | On the server PC, as administrator: `powershell -ExecutionPolicy Bypass -File C:\DeTechtive\deploy\windows\restart.ps1` |

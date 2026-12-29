@@ -157,6 +157,8 @@ jobs:
           foreach ($id in $old) { if (Get-Process -Id $id -ErrorAction SilentlyContinue | Where-Object ProcessName -eq "python") { throw "the old server process $id is still running" } }
           $env = Get-Content backend\.env -Raw
           if ($env -notmatch "PUBLIC_BASE_URL=https://edusafe-ci.example.com") { throw "the settings were not kept" }
+          $changed = git status --porcelain --untracked-files=no
+          if ($changed) { throw "the installer changed files of the program, so git pull would refuse the next update: $changed" }
           $other = (icacls .) -join "`n"
           if ($other -match "Authenticated Users|BUILTIN\\Users") { throw "other users of the PC can still reach the program folder: $other" }
       - name: Operator tool, nightly backup, restart
@@ -172,6 +174,23 @@ jobs:
           if ((Get-ChildItem backend\backups\*.db.gz).Count -le $before) { throw "the nightly backup task did not write a backup" }
           powershell -ExecutionPolicy Bypass -File deploy\windows\restart.ps1
           if ($LASTEXITCODE -ne 0) { throw "restart failed" }
+      - name: Restore a backup
+        run: |
+          $ErrorActionPreference = "Stop"
+          $python = ".\backend\.venv\Scripts\python.exe"
+          $names = { & $python -c "import sqlite3; print([r[0] for r in sqlite3.connect('backend/data/detechtive.db').execute('select name from schools')])" }
+          $backup = (Get-ChildItem backend\backups\detechtive-*.db.gz | Sort-Object LastWriteTime | Select-Object -Last 1).Name
+          & $python -c "import sqlite3; c = sqlite3.connect('backend/data/detechtive.db'); c.execute('update schools set name = ?', ('Changed after the backup',)); c.commit()"
+          if ((& $names) -notlike "*Changed after*") { throw "the test could not change the data" }
+          powershell -ExecutionPolicy Bypass -File deploy\windows\restore.ps1 -File $backup
+          if ($LASTEXITCODE -ne 0) { throw "restoring failed" }
+          if ((& $names) -notlike "*CI School*") { throw "the backup was not restored: $(& $names)" }
+          if (-not (Get-ChildItem backend\backups\detechtive-before-restore-*)) { throw "the replaced data was not saved" }
+          Set-Content broken.db.gz "not a backup"
+          powershell -ExecutionPolicy Bypass -File deploy\windows\restore.ps1 -File broken.db.gz
+          if ($LASTEXITCODE -eq 0) { throw "a broken file was accepted" }
+          if ((Invoke-RestMethod "http://127.0.0.1:8000/api/health").status -ne "ok") { throw "the server is not running after a refused backup" }
+          $global:LASTEXITCODE = 0
       - name: Secrets are closed to other users but stay open to the person who installed it
         run: |
           $ErrorActionPreference = "Stop"
@@ -207,11 +226,11 @@ jobs:
       - name: Install the first Windows release
         run: |
           $ErrorActionPreference = "Stop"
-          git clone --quiet . C:\DeTechtive
+          git checkout --quiet -B latest
+          git clone --quiet --branch latest . C:\DeTechtive
           Set-Location C:\DeTechtive
-          git checkout --quiet d0ff6a0
+          git reset --quiet --hard d0ff6a0
           powershell -ExecutionPolicy Bypass -File deploy\windows\install.ps1 -PublicUrl https://edusafe-ci.example.com
-          if (git status --porcelain --untracked-files=no) { throw "The installer changed files of the program: git pull would refuse to update." }
       - name: Use it
         run: |
           $ErrorActionPreference = "Stop"
@@ -230,10 +249,12 @@ jobs:
           $event = Post "/kiosk/events" @{ event_type = "SIGN_OUT"; destination = "Library"; first_name = "Jordan"; last_name = "Taylor"; entry_method = "MANUAL" } $kiosk
           if (-not $event.accepted) { throw "the old version did not accept a sign-out" }
           @{ email = $email; password = $pw; token = $token } | ConvertTo-Json | Out-File $env:RUNNER_TEMP\state.json
-      - name: Update to this version
+      - name: Update to this version, with the commands from the guide
         run: |
           Set-Location C:\DeTechtive
-          git checkout --quiet ${{ github.sha }}
+          git stash  # the first release changed one of its own files, so that "git pull" alone refuses
+          git pull
+          if ((git rev-parse HEAD) -ne "${{ github.sha }}") { throw "git did not update the program" }
           powershell -ExecutionPolicy Bypass -File deploy\windows\install.ps1
           if ($LASTEXITCODE -ne 0) { throw "the update failed" }
       - name: Everything is still there and works
@@ -263,6 +284,36 @@ jobs:
             $acl = (icacls (Join-Path C:\DeTechtive $path)) -join "`n"
             Check ($acl -notmatch "Everyone|Authenticated Users|BUILTIN\\Users") "$path is closed to other users of the PC"
           }
+      - name: The PC breaks. A new one gets the saved .env and the last backup
+        run: |
+          $ErrorActionPreference = "Stop"
+          $safe = Join-Path $env:RUNNER_TEMP "usb-drive"
+          New-Item -ItemType Directory $safe | Out-Null
+          Push-Location C:\DeTechtive\backend
+          & .\.venv\Scripts\python.exe scripts\backup.py
+          Pop-Location
+          $backup = Get-ChildItem C:\DeTechtive\backend\backups\detechtive-*.db.gz | Sort-Object LastWriteTime | Select-Object -Last 1
+          Copy-Item $backup.FullName, C:\DeTechtive\backend\.env $safe
+          powershell -ExecutionPolicy Bypass -File C:\DeTechtive\deploy\windows\uninstall.ps1
+          Remove-Item -Recurse -Force C:\DeTechtive
+
+          git clone --quiet --branch latest . C:\DeTechtive
+          Set-Location C:\DeTechtive
+          Copy-Item $safe\.env backend\.env
+          powershell -ExecutionPolicy Bypass -File deploy\windows\install.ps1 -SkipTunnel
+          if ($LASTEXITCODE -ne 0) { throw "installing on the new PC failed" }
+          powershell -ExecutionPolicy Bypass -File deploy\windows\restore.ps1 -File (Join-Path $safe $backup.Name)
+          if ($LASTEXITCODE -ne 0) { throw "restoring on the new PC failed" }
+
+          $s = Get-Content $env:RUNNER_TEMP\state.json | ConvertFrom-Json
+          $api = "http://127.0.0.1:8000/api/v1"
+          $cfg = Invoke-RestMethod "$api/kiosk/config" -Headers @{ "X-Device-Token" = $s.token; "X-Device-UID" = "CI-KIOSK-0001" }
+          if ($cfg.room_number -ne "204") { throw "the kiosk does not reconnect by itself" }
+          $body = @{ email = "principal@example.com"; password = "Principal-Pass-123!" } | ConvertTo-Json
+          $login = Invoke-RestMethod "$api/auth/login" -Method Post -ContentType "application/json" -Body $body
+          $school = Invoke-RestMethod "$api/schools/current" -Headers @{ Authorization = "Bearer $($login.access_token)" }
+          if ($school.name -ne "First School") { throw "the school is missing" }
+          Write-Host "PASS the kiosk and the principal carry on with the new PC"
       - name: Server log
         if: always()
         run: Get-ChildItem C:\DeTechtive\backend\logs -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "== $($_.Name)"; Get-Content $_.FullName -Tail 40 }

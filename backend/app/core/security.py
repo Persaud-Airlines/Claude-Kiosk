@@ -161,4 +161,7 @@ def verify_totp(secret: str, code: str) -> bool:
     code = "".join(ch for ch in code if ch.isdigit())
     if len(code) != 6:
         return False
-    return pyotp.TOTP(secret).verify(code, valid_window=1)
+    try:
+        return pyotp.TOTP(secret).verify(code, valid_window=1)
+    except ValueError:  # the stored secret cannot be read any more (FIELD_ENCRYPTION_KEY was lost with the old server)
+        return False

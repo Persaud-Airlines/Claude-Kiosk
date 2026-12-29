@@ -44,16 +44,16 @@ The script:
 8. installs the Cloudflare Tunnel with the token you paste. An existing tunnel service is left alone; add `-ReplaceTunnel` to change its token.
 
 ### Choosing SQLite or PostgreSQL
-* **SQLite (default)**: a single file in `backend\data\detechtive.db`. Fine for one school or a pilot.
-* **PostgreSQL 16** (recommended for a board): install PostgreSQL with the EDB installer, create a database and user, then run the installer again with
+* **SQLite (default)**: a single file in `backend\data\detechtive.db`. Tested with 40 kiosks signing students in at the same moment.
+* **PostgreSQL 16** (recommended for a large board): decide this **before the first installation**. There is no tool yet that moves existing data from SQLite. Install PostgreSQL with the EDB installer, create a database and user, then install with
   ```powershell
   powershell -ExecutionPolicy Bypass -File deploy\windows\install.ps1 -PublicUrl https://edu.detechtive.ca -PostgresUrl "postgresql+asyncpg://detechtive:PASSWORD@localhost:5432/detechtive"
   ```
   Add `pg_dump` (in PostgreSQL's `bin` folder) to PATH, or set the `PG_DUMP` variable, so backups work.
 
 ## 5. Check it works
-1. Open `https://edu.detechtive.ca`. You should see the login page. (Before the tunnel is set up, use `http://127.0.0.1:8000` on the PC.)
-2. Open `backend\data\INITIAL_ADMIN_PASSWORD.txt`, log in as the admin shown in it, change the password, enable MFA under **My account**, then **delete that file**.
+1. Open `https://edu.detechtive.ca`. You should see the website, with the sign-in page under **Staff sign in** (`/app`). Before the tunnel is set up, use `http://127.0.0.1:8000` on the PC.
+2. Open `backend\data\INITIAL_ADMIN_PASSWORD.txt`, sign in as the admin shown in it, change the password, enable MFA under **My account**, then **delete that file**.
 3. Check `backend\logs\` for errors. Each start writes `server-<time>.log`; errors go to `server-<time>-error.log`.
 
 ## 6. Cloudflare Tunnel
@@ -63,7 +63,7 @@ In the Cloudflare Zero Trust dashboard, the published route should read:
 |---|---|
 | `edu.detechtive.ca` | `http://localhost:8000` |
 
-If you set the tunnel up another way, run `cloudflared service install <TOKEN>` again. Kiosks and staff then reach the server through the tunnel, and **no inbound ports need to be opened** on the router or the Windows firewall.
+To use a different tunnel, run `install.ps1 -ReplaceTunnel` and paste its token. Kiosks and staff then reach the server through the tunnel, and **no inbound ports need to be opened** on the router or the Windows firewall.
 
 ## 7. First steps in the portal
 See [GUIDE.md](GUIDE.md): adding organizations, locations and kiosks, payments, and what to do when something is wrong.
@@ -100,11 +100,23 @@ Without Stripe you can still record payments yourself, so schools keep working.
 | Logs | `backend\logs\` |
 | Backups | Nightly at 02:15 to `backend\backups\` (30 days kept). Run one now: `Start-ScheduledTask "DE-TECH-TIVE Backup"` |
 | **Second backup** | A backup on the same disk does not survive the disk. Set `BACKUP_COPY_DIR=E:\EduSafe` in `backend\.env` (an encrypted USB drive). Also keep a copy of `backend\.env` in a password manager: without its key, medical notes in a backup cannot be read |
-| Restore | Stop the server task, unpack the `.db.gz` (7-Zip) and copy it over `backend\data\detechtive.db`, delete `detechtive.db-wal` and `detechtive.db-shm` next to it, then run `restart.ps1`. Kiosks that the restored database does not know keep their settings and wait; pair those again (hold the clock for 5 seconds, then **Re-pair**; no PIN is asked in this case) |
+| Restore a backup | `powershell -ExecutionPolicy Bypass -File deploy\windows\restore.ps1` lists them; add `-File NAME` to put one back. It checks the file first and saves the current data |
 | Restart the server (after changing `.env`) | `powershell -ExecutionPolicy Bypass -File deploy\windows\restart.ps1` as Administrator |
-| Update to a new version | `git pull`, then `powershell -ExecutionPolicy Bypass -File deploy\windows\install.ps1`. Kiosks are without a server for well under a minute and keep sign-ins until it is back |
+| Update to a new version | `git stash`, `git pull`, then `powershell -ExecutionPolicy Bypass -File deploy\windows\install.ps1`. (`git stash` puts changed program files aside, which would stop the update. Your settings and data are not affected.) Kiosks are without a server for well under a minute and keep sign-ins until it is back |
 | Lost operator password | `cd backend; .\.venv\Scripts\python scripts\operator_access.py` |
 | Remove the services | `powershell -ExecutionPolicy Bypass -File deploy\windows\uninstall.ps1` (keeps your data) |
+
+### When the server PC is broken
+You need two things from the old PC: a **backup** and its **`backend\.env`**. That is why both belong somewhere else too (see "Second backup").
+
+1. On the new PC, follow steps 1 and 2 of this guide.
+2. Copy the saved `.env` to `C:\DeTechtive\backend\.env`.
+3. Run `install.ps1` (step 4) and paste the tunnel token from the Cloudflare dashboard. The address stays the same.
+4. `powershell -ExecutionPolicy Bypass -File deploy\windows\restore.ps1 -File E:\EduSafe\detechtive-….db.gz`
+
+Kiosks reconnect by themselves. In the meantime they keep taking sign-ins and send them later. A kiosk that was paired after the backup was made shows "Not registered" (hold the clock for 5 seconds): choose **Re-pair** there, no PIN is needed.
+
+Without the old `.env` everything works except what was encrypted with it: notes on medical accommodations have to be entered again, and staff with two-factor sign-in need a reset (yourself: `operator_access.py EMAIL --reset-two-factor`).
 
 ## 12. Developing on Windows (without the service)
 ```powershell

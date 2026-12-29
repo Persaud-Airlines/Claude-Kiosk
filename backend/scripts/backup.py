@@ -65,6 +65,9 @@ def backup_postgres(database_url: str, target: Path) -> None:
 
 def main() -> int:
     s = get_settings()
+    if s.use_sqlite and not s.sqlite_file.exists():  # a new PC that got its saved .env before its first start
+        print("There is no database yet: nothing to back up.")
+        return 0
     dest = Path(os.environ.get("BACKUP_DIR") or BACKEND / "backups")
     keep_days = int(os.environ.get("KEEP_DAYS", "30"))
     dest.mkdir(parents=True, exist_ok=True)

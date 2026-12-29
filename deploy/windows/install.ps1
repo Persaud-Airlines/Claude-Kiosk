@@ -4,6 +4,7 @@
 
   Run from an ELEVATED PowerShell window (right-click Start > Terminal (Admin)):
     cd C:\DeTechtive
+    git stash
     git pull
     powershell -ExecutionPolicy Bypass -File deploy\windows\install.ps1
 
@@ -38,6 +39,10 @@ $frontend = Join-Path $root "frontend"
 $isUpdate = Test-Path (Join-Path $backend ".env")
 $newVersion = (Select-String -Path (Join-Path $backend "app\main.py") -Pattern '^VERSION = "(.+)"').Matches[0].Groups[1].Value
 Write-Host $(if ($isUpdate) { "Updating EduSafe to version $newVersion" } else { "Installing EduSafe version $newVersion" }) -ForegroundColor Cyan
+
+if ($isUpdate -and ($PSBoundParameters.ContainsKey("PostgresUrl") -or $PSBoundParameters.ContainsKey("PublicUrl"))) {
+    Write-Warn "-PublicUrl and -PostgresUrl only count for the first installation. This PC keeps the settings in backend\.env."
+}
 
 Write-Step "Checking prerequisites"
 $python = Get-PythonExe
@@ -186,4 +191,4 @@ if (Test-Path $first) {
 Write-Host "  Locked out:    cd $backend; .\.venv\Scripts\python scripts\operator_access.py"
 Write-Host "  Card payments: cd $backend; .\.venv\Scripts\python scripts\stripe_setup.py"
 Write-Host "  Logs, backups: $backend\logs, $backend\backups (every night at 02:15)"
-Write-Host "  Update later:  cd $root; git pull; then run this script again"
+Write-Host "  Update later:  cd $root; git stash; git pull; then run this script again"
