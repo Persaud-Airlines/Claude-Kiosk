@@ -114,6 +114,8 @@ You need two things from the old PC: a **backup** and its **`backend\.env`**. Th
 3. Run `install.ps1` (step 4) and paste the tunnel token from the Cloudflare dashboard. The address stays the same.
 4. `powershell -ExecutionPolicy Bypass -File deploy\windows\restore.ps1 -File E:\EduSafe\detechtive-….db.gz`
 
+Sign in with your old password. The `INITIAL_ADMIN_PASSWORD.txt` written on the new PC no longer applies, so delete it.
+
 Kiosks reconnect by themselves. In the meantime they keep taking sign-ins and send them later. A kiosk that was paired after the backup was made shows "Not registered" (hold the clock for 5 seconds): choose **Re-pair** there, no PIN is needed.
 
 Without the old `.env` everything works except what was encrypted with it: notes on medical accommodations have to be entered again, and staff with two-factor sign-in need a reset (yourself: `operator_access.py EMAIL --reset-two-factor`).

@@ -94,6 +94,7 @@ def main() -> int:
         print("The database is in use. Stop the server first. Nothing was changed.", file=sys.stderr)
         return 1
     print(f"Restored {source.name}: {content}")
+    print("Sign in with the passwords from the time of that backup. A newer INITIAL_ADMIN_PASSWORD.txt does not apply any more.")
     return 0
 
 
